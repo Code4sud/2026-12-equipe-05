@@ -49,3 +49,49 @@ JOINT_NAMES = tuple(JOINT_LIMITS)
 
 # Scénarios chargeables par POST /sandbox/scenario/{id}.
 SCENARIO_IDS = ("S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9")
+
+# --- Volume de travail utilisé (issue #6) ----------------------------------
+# Boîte conservatrice à l'intérieur des limites de l'API. Le SO-101F atteint
+# environ 30 cm ; ces bornes évitent d'envoyer une cible hors de portée que
+# MoveIt refuserait. À resserrer après mesure sur le simulateur.
+
+WORKSPACE = {
+    "x": (float(os.environ.get("WS_X_MIN", "0.05")),
+          float(os.environ.get("WS_X_MAX", "0.35"))),
+    "y": (float(os.environ.get("WS_Y_MIN", "-0.30")),
+          float(os.environ.get("WS_Y_MAX", "0.30"))),
+    # z = -0.02 correspond à la surface de la table (origine : 2 cm au-dessus).
+    "z": (float(os.environ.get("WS_Z_MIN", "-0.02")),
+          float(os.environ.get("WS_Z_MAX", "0.35"))),
+}
+
+# --- Hauteurs de la séquence pick and place (mètres, repère base_link) -----
+# Réglées sur le simulateur, jamais écrites en dur dans le contrôleur.
+
+# Position de sécurité : loin des objets, bras dégagé.
+SAFE_POSE = (
+    float(os.environ.get("SAFE_X", "0.20")),
+    float(os.environ.get("SAFE_Y", "0.00")),
+    float(os.environ.get("SAFE_Z", "0.22")),
+)
+
+# Altitude de passage au-dessus d'un objet ou d'un plateau.
+APPROACH_Z = float(os.environ.get("APPROACH_Z", "0.12"))
+
+# Altitude de saisie selon la taille du cube (centre de la pince sur le cube).
+GRASP_Z_SMALL = float(os.environ.get("GRASP_Z_SMALL", "0.035"))
+GRASP_Z_LARGE = float(os.environ.get("GRASP_Z_LARGE", "0.060"))
+
+# Altitude de dépôt : légèrement au-dessus du fond du plateau.
+PLACE_Z = float(os.environ.get("PLACE_Z", "0.045"))
+
+# --- Pince (degrés, plage 0 à 94.9) ----------------------------------------
+# Valeurs provisoires : à mesurer sur la sandbox (butée ouverte / saisie ferme).
+
+GRIPPER_OPEN = float(os.environ.get("GRIPPER_OPEN", "60.0"))
+GRIPPER_GRASP = float(os.environ.get("GRIPPER_GRASP", "20.0"))
+
+# --- Garde-fous du plan -----------------------------------------------------
+
+# Nombre maximal d'étapes acceptées par execute_plan().
+MAX_PLAN_STEPS = int(os.environ.get("MAX_PLAN_STEPS", "16"))
