@@ -1,9 +1,9 @@
 {
-  "nom": "Nom du projet",
-  "pitch": "Une phrase qui dit ce que fait le projet.",
-  "description": "Premier paragraphe : le problème que vous résolvez.\n\nDeuxième paragraphe : comment ça marche, et ce que vous avez construit en trois jours.",
-  "ecoles": ["École 1", "École 2"],
-  "stack": ["HTML", "JavaScript"],
+  "nom": "Avion3",
+  "pitch": "Un agent IA sécurisé qui exécute des consignes données en une série d'actions ",
+  "description": "Construire un agent qui est capable d'observer, décider, agir, controler et corrige.",
+  "ecoles": ["EPITECH", "Simplon"],
+  "stack": ["Python", "JavaScript"],
   "demo": "",
   "video": "",
   "captures": []
