@@ -6,10 +6,25 @@ Projet de l'équipe 05, réalisé pendant le hackathon (L'Épopée, Marseille, 1
 
 _Deux ou trois phrases : le problème, la solution, pour qui._
 
+## Formats d'échange entre modules
+
+Définis dans `agent/models.py` (Pydantic). Positions en mètres, repère `base_link`.
+
+| Format | Produit par | Contenu |
+|---|---|---|
+| `Scene` | vision | Objets (`cube` ou `ball`, couleur, taille, pixel, position) et plateaux |
+| `Instruction` | parseur de consignes (LLM) | Objectif seul : `move_object`, `pick_object` ou `sort_objects` avec règles et exceptions. Aucune coordonnée. `clarification_needed` bloque toute action |
+| `Plan` | planificateur | Une action par objet : étapes du pick and place et points de passage |
+| `MissionResult` | vérificateur | `success`, `failure` ou `clarification_needed`, tentatives, dernière erreur, explication |
+
+Un champ inconnu est refusé : un JSON du LLM qui invente des coordonnées échoue à la validation.
+
 ## Lancer le projet
 
 ```bash
-# Comment installer et démarrer, en 5 lignes maximum
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+pytest
 ```
 
 ## Publier sur le site du hackathon
