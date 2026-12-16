@@ -1,0 +1,293 @@
+"""Client Python de la sandbox iQANTO (bras SO-101F).
+
+Encapsule l'API REST IQ.Robotics.Sandbox 0.1.0 :
+état, images, mouvements, kinématique, scénarios.
+
+Règles tenues par ce module :
+- toute cible hors bornes est refusée localement, avant l'appel HTTP ;
+- aucune commande n'est envoyée si le robot n'est pas connecté ;
+- un appel de mouvement attend le retour à l'immobilité, et lève
+  MotionFailedError (avec ``error_message``) si MoveIt a échoué.
+"""
+
+from __future__ import annotations
+
+import time
+from typing import Any, Dict, Optional
+
+import requests
+
+from config.settings import (
+    BASE_URL,
+    GRIPPER_LIMIT,
+    HTTP_TIMEOUT,
+    IDLE_TIMEOUT,
+    JOINT_LIMITS,
+    POSE_LIMITS,
+    POLL_INTERVAL,
+    SCENARIO_IDS,
+)
+
+# Vues caméra exposées par l'API, et leur chemin.
+IMAGE_VIEWS = {
+    "top_rgb": "/image/top/rgb",
+    "top_depth": "/image/top/depth",
+    "gripper_rgb": "/image/gripper/rgb",
+}
+
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+
+
+class SandboxError(RuntimeError):
+    """Erreur de communication ou de réponse de la sandbox."""
+
+
+class NotReadyError(SandboxError):
+    """Le robot n'est pas prêt (déconnecté ou en mouvement)."""
+
+
+class MotionFailedError(SandboxError):
+    """MoveIt a échoué sur un mouvement.
+
+    Porte le ``status`` et l'``error_message`` remontés par la sandbox :
+    l'appelant doit s'arrêter là plutôt qu'enchaîner la commande suivante.
+    """
+
+    def __init__(self, status: str, error_message: str, error_code: Optional[int] = None):
+        self.status = status
+        self.error_message = error_message
+        self.error_code = error_code
+        super().__init__(f"{status}: {error_message}" if error_message else status)
+
+
+def _check_joint_limits(targets: Dict[str, float]) -> None:
+    """Refuse localement tout angle hors bornes (degrés, URDF)."""
+    unknown = set(targets) - set(JOINT_LIMITS)
+    if unknown:
+        raise ValueError(f"articulation(s) inconnue(s) : {sorted(unknown)}")
+    for name, value in targets.items():
+        low, high = JOINT_LIMITS[name]
+        if not low <= value <= high:
+            raise ValueError(
+                f"{name}={value} degrés hors limites [{low}, {high}]"
+            )
+
+
+class SandboxClient:
+    """Client HTTP de la sandbox. Un seul client par session suffit."""
+
+    def __init__(
+        self,
+        base_url: Optional[str] = None,
+        http_timeout: Optional[float] = None,
+        idle_timeout: Optional[float] = None,
+        poll_interval: Optional[float] = None,
+    ):
+        self.base_url = (base_url or BASE_URL).rstrip("/")
+        self.http_timeout = http_timeout if http_timeout is not None else HTTP_TIMEOUT
+        self.idle_timeout = idle_timeout if idle_timeout is not None else IDLE_TIMEOUT
+        self.poll_interval = poll_interval if poll_interval is not None else POLL_INTERVAL
+        self.session = requests.Session()
+
+    # --- transport --------------------------------------------------------
+
+    def _url(self, path: str) -> str:
+        return f"{self.base_url}{path}"
+
+    def _request(self, method: str, path: str, **kwargs: Any) -> requests.Response:
+        try:
+            response = self.session.request(
+                method, self._url(path), timeout=self.http_timeout, **kwargs
+            )
+        except requests.RequestException as exc:
+            raise SandboxError(f"sandbox injoignable ({self.base_url}{path}) : {exc}") from exc
+        if response.status_code >= 400:
+            raise SandboxError(
+                f"{method} {path} -> HTTP {response.status_code} : {response.text[:300]}"
+            )
+        return response
+
+    # --- état -------------------------------------------------------------
+
+    def get_state(self) -> Dict[str, Any]:
+        """État complet du SO-101F (status, joints, pose, move)."""
+        return self._request("GET", "/state/robot").json()["so101f"]
+
+    def is_connected(self) -> bool:
+        return bool(self.get_state()["status"]["connected"])
+
+    def is_idle(self) -> bool:
+        """Vrai si le robot ne planifie ni n'exécute aucun mouvement."""
+        move = self.get_state()["move"]["data"]
+        return not any(
+            (
+                move["planning"],
+                move["executing"],
+                move["moving"],
+                move["manipulator_executing"],
+                move["gripper_executing"],
+            )
+        )
+
+    def ensure_ready(self) -> None:
+        """Refuse toute commande si le robot est déconnecté ou occupé."""
+        state = self.get_state()
+        if not state["status"]["connected"]:
+            raise NotReadyError("robot non connecté : commande refusée")
+        move = state["move"]["data"]
+        if any(
+            (
+                move["planning"],
+                move["executing"],
+                move["moving"],
+                move["manipulator_executing"],
+                move["gripper_executing"],
+            )
+        ):
+            raise NotReadyError(f"robot occupé (état {move['state']}) : commande refusée")
+
+    def wait_until_idle(self, timeout: Optional[float] = None) -> Dict[str, Any]:
+        """Attend la fin du mouvement courant, avec timeout.
+
+        Lève MotionFailedError si le mouvement terminé a échoué
+        (``error_message`` remonté tel quel), TimeoutError si le délai expire.
+        Retourne l'état final.
+        """
+        deadline = time.monotonic() + (timeout if timeout is not None else self.idle_timeout)
+        stable = 0
+        while True:
+            state = self.get_state()
+            move = state["move"]["data"]
+            busy = any(
+                (
+                    move["planning"],
+                    move["executing"],
+                    move["moving"],
+                    move["manipulator_executing"],
+                    move["gripper_executing"],
+                )
+            )
+            if busy:
+                stable = 0
+            else:
+                # Deux lectures calmes de suite évitent de conclure trop tôt
+                # juste après un POST, avant que MoveIt ne se déclare occupé.
+                stable += 1
+                if stable >= 2:
+                    if move["has_result"] and not move["success"]:
+                        raise MotionFailedError(
+                            status=move["state"],
+                            error_message=move["error_message"] or "échec du mouvement",
+                        )
+                    return state
+            if time.monotonic() >= deadline:
+                raise TimeoutError(
+                    f"robot toujours occupé après "
+                    f"{timeout if timeout is not None else self.idle_timeout} s"
+                )
+            time.sleep(self.poll_interval)
+
+    # --- images -----------------------------------------------------------
+
+    def get_image(self, view: str) -> bytes:
+        """Image PNG de la vue demandée (top_rgb, top_depth, gripper_rgb).
+
+        ``top_depth`` est un PNG 16 bits en millimètres.
+        """
+        try:
+            path = IMAGE_VIEWS[view]
+        except KeyError:
+            raise ValueError(f"vue inconnue {view!r} : {sorted(IMAGE_VIEWS)}") from None
+        content = self._request("GET", path).content
+        if not content.startswith(_PNG_SIGNATURE):
+            raise SandboxError(f"réponse de {path} non PNG ({len(content)} octets)")
+        return content
+
+    # --- mouvements -------------------------------------------------------
+
+    def move_pose(self, x: float, y: float, z: float, wait: bool = True) -> Dict[str, Any]:
+        """Déplace la pointe en (x, y, z) mètres, repère base_link. O. zéros de la table : -0.02."""
+        for name, value in (("x", x), ("y", y), ("z", z)):
+            low, high = POSE_LIMITS[name]
+            if not low <= value <= high:
+                raise ValueError(f"{name}={value} m hors limites [{low}, {high}]")
+        self.ensure_ready()
+        body = self._request(
+            "POST", "/move/pose/manipulator", json={"x": x, "y": y, "z": z}
+        ).json()
+        if not body.get("success"):
+            raise MotionFailedError(
+                status=body.get("status", "failed"),
+                error_message=body.get("error") or "mouvement refusé",
+                error_code=body.get("error_code"),
+            )
+        if wait:
+            self.wait_until_idle()
+        return body
+
+    def move_joints(self, wait: bool = True, **targets: float) -> Dict[str, Any]:
+        """Déplace les articulations cibles (degrés), hors gripper.
+
+        Seul un sous-ensemble peut être fourni ; les autres restent en place.
+        """
+        if not targets:
+            raise ValueError("aucune articulation cible fournie")
+        _check_joint_limits(targets)
+        self.ensure_ready()
+        body = self._request(
+            "POST", "/move/joints/manipulator", json=dict(targets)
+        ).json()
+        if not body.get("success"):
+            raise MotionFailedError(
+                status=body.get("status", "failed"),
+                error_message=body.get("error") or "mouvement refusé",
+                error_code=body.get("error_code"),
+            )
+        if wait:
+            self.wait_until_idle()
+        return body
+
+    def move_gripper(self, gripper: float, wait: bool = True) -> Dict[str, Any]:
+        """Ouvre ou ferme la pince (degrés, [0, 94.9])."""
+        low, high = GRIPPER_LIMIT
+        if not low <= gripper <= high:
+            raise ValueError(f"gripper={gripper} degrés hors limites [{low}, {high}]")
+        self.ensure_ready()
+        body = self._request("POST", "/move/gripper", json={"gripper": gripper}).json()
+        if wait:
+            self.wait_until_idle()
+        return body
+
+    def stop(self) -> None:
+        """Arrête le mouvement en cours (annulation MoveIt)."""
+        self._request("POST", "/move/stop")
+
+    # --- sandbox ----------------------------------------------------------
+
+    def reset(self) -> bool:
+        """Redémarre la sandbox complète. Attention : il faut parfois fermer
+        puis rouvrir la fenêtre Gazebo pour la voir réapparaître."""
+        body = self._request("POST", "/sandbox/reset").json()
+        # Le schéma de l'API utilise « sucess » (faute côté serveur) : on lit les deux.
+        return bool(body.get("sucess", body.get("success", False)))
+
+    def load_scenario(self, scenario_id: str, seed: Optional[int] = None) -> bool:
+        """Charge le scénario S1 à S9 (écrase la scène, respawne les objets)."""
+        if scenario_id not in SCENARIO_IDS:
+            raise ValueError(
+                f"scénario inconnu {scenario_id!r} : parmi {list(SCENARIO_IDS)}"
+            )
+        body = self._request(
+            "POST",
+            f"/sandbox/scenario/{scenario_id}",
+            json={"seed": seed},
+        ).json()
+        return bool(body.get("sucess", body.get("success", False)))
+
+    # --- kinématique ------------------------------------------------------
+
+    def forward_kinematics(self, **targets: float) -> Dict[str, float]:
+        """Pose cartésienne (x, y, z m ; roll, pitch, yaw degrés) de la pince
+        pour des angles articulaires en degrés. Ne bouge pas le robot."""
+        _check_joint_limits(targets)
+        return self._request("POST", "/kinematics/forward", json=dict(targets)).json()
