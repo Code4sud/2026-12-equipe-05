@@ -431,6 +431,14 @@ button, input, select { font: inherit; color: inherit; }
   animation: rise .5s cubic-bezier(.2,.8,.2,1);
 }
 .result[hidden] { display: none; }
+.result { cursor: pointer; padding-right: 44px; }
+.result-close {
+  position: absolute; top: 8px; right: 10px;
+  width: 28px; height: 28px; border: 0; border-radius: 50%;
+  background: transparent; color: var(--text-3);
+  font-size: 20px; line-height: 1; cursor: pointer;
+}
+.result-close:hover, .result-close:focus-visible { background: rgba(15,29,23,.08); color: var(--text); }
 .result strong { display: block; margin-bottom: 3px; font-size: 18px; }
 .result[data-status="success"] {
   border-left: none;
