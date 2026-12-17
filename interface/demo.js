@@ -9,6 +9,7 @@ const chatInput = $("#chat-text");
 const demoButton = $("#demo-btn");
 const seedInput = $("#scenario-seed");
 const chargerButton = $("#scenario-load");
+const rechargerButton = $("#scenario-reload");
 const boutonEnvoyer = $('#chat-form button[type="submit"]');
 
 let missionEnCours = false;
@@ -17,6 +18,8 @@ let clarificationEnCours = false;
 let backendConfigure = false;
 let chargementScenario = false;
 let chargementBackend = false;
+// { scenario, seed } chargés côté backend, ou null tant qu'aucun scénario ne l'est.
+let scenarioBackend = null;
 let scenarioChoisi = false;
 
 // Robot occupé : mission en cours ou scénario en chargement (ici ou ailleurs).
@@ -33,6 +36,11 @@ function actualiserCommandes() {
   seedInput.disabled = occupe || !scenarioSelect.value;
   chargerButton.disabled = !backendConfigure || occupe || clarificationEnCours
     || questionBackend || !scenarioSelect.value;
+  // Recharger reste possible pendant une demande de précision : il l'annule.
+  rechargerButton.disabled = !backendConfigure || occupe || !scenarioBackend;
+  rechargerButton.title = scenarioBackend
+    ? `Recharger ${scenarioBackend.scenario} avec la seed ${scenarioBackend.seed} : scène et bras remis à zéro`
+    : "Aucun scénario chargé";
   // aria-disabled et non disabled : le chat gère lui-même disabled pendant
   // l'envoi d'une réponse. La saisie reste possible, seul l'envoi est bloqué.
   boutonEnvoyer.setAttribute("aria-disabled", String(occupe));
@@ -41,10 +49,11 @@ function actualiserCommandes() {
     : occupe ? "Mission en cours : attendre la fin ou appuyer sur Arrêt" : "";
 }
 
-export function setActiviteBackend(mission, question, chargement = false) {
+export function setActiviteBackend(mission, question, chargement = false, scenario = null) {
   missionEnCours = mission;
   questionBackend = question;
   chargementBackend = chargement;
+  scenarioBackend = scenario;
   actualiserCommandes();
 }
 
@@ -114,21 +123,37 @@ export function initDemo(ui, backend) {
     playDemo(MOCK.DEMO(ui, scenarioSelect.value, playDemo));
   });
 
-  chargerButton.addEventListener("click", async () => {
+  async function charger(id, seed) {
+    chargementScenario = true;
+    actualiserCommandes();
+    try {
+      const resultat = await backend.chargerScenario(id, seed);
+      if (resultat) seedInput.value = String(resultat.seed);
+      return resultat;
+    } finally {
+      chargementScenario = false;
+      actualiserCommandes();
+    }
+  }
+
+  chargerButton.addEventListener("click", () => {
     const seed = seedInput.value === "" ? undefined : seedInput.valueAsNumber;
     if (!seedInput.validity.valid || (seed !== undefined && !seedValide(seed))) {
       ui.addMessage("system", "La seed doit être un entier positif ou nul.", "error");
       seedInput.focus();
       return;
     }
-    chargementScenario = true;
-    actualiserCommandes();
-    try {
-      const resultat = await backend.chargerScenario(scenarioSelect.value, seed);
-      if (resultat) seedInput.value = String(resultat.seed);
-    } finally {
-      chargementScenario = false;
-      actualiserCommandes();
+    charger(scenarioSelect.value, seed);
+  });
+
+  // Même scénario, même seed, sans repasser par le menu.
+  rechargerButton.addEventListener("click", async () => {
+    if (!scenarioBackend) return;
+    const { scenario, seed } = scenarioBackend;
+    stopDemo();
+    if (await charger(scenario, seed)) {
+      scenarioChoisi = true;
+      setMission(scenario);
     }
   });
 }

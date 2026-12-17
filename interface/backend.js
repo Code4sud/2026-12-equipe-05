@@ -155,6 +155,9 @@ export function creerBackend(base, ui) {
       Boolean(questionAffichee),
       // Chargement lancé ailleurs (autre onglet, page rechargée) : le backend le publie.
       mission?.loading === true,
+      // Scénario et seed réellement chargés côté backend : cible du bouton Recharger.
+      scenarioValide(mission?.scenario) && seedValide(mission?.seed)
+        ? { scenario: mission.scenario, seed: mission.seed } : null,
     );
   }
 
