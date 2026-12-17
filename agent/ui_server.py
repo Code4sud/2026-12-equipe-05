@@ -37,6 +37,7 @@ import threading
 import time
 from collections.abc import Callable
 from typing import Any
+from uuid import uuid4
 
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -48,10 +49,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from agent.agent import Agent, AgentError
+from agent.agent import Agent, AgentError, ToolLog
+from agent.journal_mission import JournalMission, JournauxMissions
 from agent.llm import FallbackModel, TextModel, comprendre, modeles_configures
 from agent.mcp_server import FileSceneObserver
-from agent.models import Instruction, MissionResult, Scene
+from agent.models import Instruction, MissionResult, Plan, Scene
 from agent.nlp_parser import InstructionParseError, decrire_instruction, detect_ambiguity, parse_french
 from agent.perception import AlwaysSuccessVerifier, ResultVerifier, SceneObserver
 from config.settings import GRIPPER_LIMIT, JOINT_LIMITS, SAFE_POSE, SCENARIO_IDS
@@ -183,13 +185,29 @@ class _AgentInterface(Agent):
         super().__init__(api=robot, observer=observer, verifier=verifier, grasp_check=grasp_check)
         self.robot = robot
         self.reponse = False
+        self.consigne = ""
         self.modeles_factory = modeles_factory
         self.fournisseur: str | None = None
         self.debut_conversation = 0
+        self.trace: JournalMission | None = None
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
         self.robot.verifier_arret()
         return super().call_tool(name, arguments)
+
+    def _log(self, name: str, arguments: dict[str, Any], result: Any = None, error: str | None = None) -> ToolLog:
+        entree = super()._log(name, arguments, result, error)
+        if self.trace is not None:
+            self.trace.outil(entree)
+        return entree
+
+    def _publier_plan_execute(self, plan: Plan) -> None:
+        if self.trace is not None:
+            self.trace.ligne("plan", tentative=self.attempts, plan=plan.model_dump(mode="json"))
+
+    def _journaliser_reponse(self, fournisseur: str, essai: int, texte: str) -> None:
+        if self.trace is not None:
+            self.trace.ligne("reponse_llm", fournisseur=fournisseur, essai=essai, texte=texte)
 
     def _journaliser_llm(self, details: dict, erreur: str | None) -> None:
         self._log("appel_llm", details, result="JSON validé" if erreur is None else None, error=erreur)
@@ -210,7 +228,10 @@ class _AgentInterface(Agent):
             for tour in self.memory.turns[self.debut_conversation:]
         ]
         self.memory.add_user(phrase)
-        modeles = FallbackModel(self.modeles_factory(), self._journaliser_llm, self.robot.verifier_arret)
+        modeles = FallbackModel(
+            self.modeles_factory(), self._journaliser_llm, self.robot.verifier_arret,
+            self._journaliser_reponse,
+        )
         traduction = comprendre(phrase, scene, modeles, contexte)
         self.robot.verifier_arret()
         if traduction is not None:
@@ -243,7 +264,14 @@ class _AgentInterface(Agent):
         texte = f"{origine} · {objectif}" if objectif else f"{origine} · Précision nécessaire."
         if pourquoi:
             texte += f" {pourquoi}"
-        self.messages.append({"index": len(self.messages), "text": texte})
+        message = {"index": len(self.messages), "text": texte}
+        self.messages.append(message)
+        if self.trace is not None:
+            self.trace.ligne("message", message=message)
+            self.trace.ligne(
+                "comprehension", fournisseur=fournisseur, objectif=instruction.model_dump(mode="json"),
+                justification=pourquoi,
+            )
         return instruction
 
 
@@ -286,7 +314,7 @@ class _CorsJSON(CORSMiddleware):
 
 
 class _Interface:
-    """Les routes et la publication du verdict s'exécutent sur la boucle ASGI."""
+    """La boucle ASGI réserve le robot et le thread de mission publie le verdict."""
 
     def __init__(
         self,
@@ -303,13 +331,15 @@ class _Interface:
         self.modeles_factory = modeles_factory
         self.robot = _RobotMission(api_factory)
         self.agent = self._nouvel_agent()
-        self.compteur = 0
+        self.journaux = JournauxMissions()
+        self.verrou_mission = threading.Lock()
+        self.verrou_etat = threading.Lock()
+        self.verrou_images = threading.Lock()
         self.mission_id: str | None = None
         self.debut_journal_mission = 0
         self.scenario: str | None = None
         self.seed: int | None = None
         self.thread_mission: threading.Thread | None = None
-        self.erreur_mission: str | None = None
         self.chargement = False
         self.arrets_en_cours = 0
         self.etat_arret: str | None = None
@@ -333,16 +363,17 @@ class _Interface:
         )
 
     def _reserver_robot(self) -> None:
-        self._publier_fin_mission()
+        self._constater_fin_mission()
         if self.thread_mission is not None:
             raise HTTPException(409, "Une mission est déjà en cours.")
         if self.chargement or self.arrets_en_cours:
             raise HTTPException(409, "Une opération sur le robot est déjà en cours.")
 
     def _lire_etat_robot(self) -> tuple[list[dict[str, Any]] | None, dict[str, float] | None]:
-        if self.api_etat is None:
-            self.api_etat = self.api_factory()
-        etat = self.api_etat.get_state()
+        with self.verrou_etat:
+            if self.api_etat is None:
+                self.api_etat = self.api_factory()
+            etat = self.api_etat.get_state()
         angles = etat.get("joints", {}).get("data") or {}
         limites = {**JOINT_LIMITS, "gripper": GRIPPER_LIMIT}
         articulations = [
@@ -377,7 +408,7 @@ class _Interface:
             self.prochaine_lecture_etat = maintenant + 0.5
             self.tache_etat = asyncio.create_task(self._rafraichir_etat_robot())
 
-        self._publier_fin_mission()
+        self._constater_fin_mission()
         en_mission = self.thread_mission is not None
         agent = self.agent
         # Copier le journal avant de lire le plan, publié avant sa première étape.
@@ -441,6 +472,10 @@ class _Interface:
         if seed is not None and type(seed) is not int:
             raise HTTPException(400, "La seed doit être un entier.")
 
+        if seed is None:
+            seed = random.randint(0, 9999)
+        with self.verrou_mission:
+            self.journaux.evenement("chargement_scenario", self.agent.trace, scenario=scenario, seed=seed)
         self._reserver_robot()
         etat_arret_precedent = self.etat_arret
         self.etat_arret = None
@@ -448,8 +483,6 @@ class _Interface:
         self.robot.erreur_mouvement = False
         self.chargement = True
         try:
-            if seed is None:
-                seed = random.randint(0, 9999)
             try:
                 await run_in_threadpool(self._charger_scenario, scenario, seed)
                 self.robot.verifier_arret()
@@ -483,46 +516,86 @@ class _Interface:
         if reponse and (agent.result is None or agent.result.status != "clarification_needed"):
             raise HTTPException(409, "Aucune question n'attend de réponse.")
 
+        phrase = phrase.strip()
         agent.reponse = reponse
+        if not reponse:
+            agent.consigne = phrase
         agent.fournisseur = None
         agent.scene = agent.plan = agent.plan_id = None
         agent.scene_before = agent.executed_plan = None
         agent._plans.clear()
         agent.result = None
         agent.attempts = 0
-        self.compteur += 1
-        self.mission_id = f"m{self.compteur}"
+        self.mission_id = uuid4().hex
         self.debut_journal_mission = len(agent.journal)
-        self.erreur_mission = None
+        if self.journaux.dossier is not None:
+            agent.trace = JournalMission(
+                self.journaux, self.journaux.dossier, self.mission_id, self.scenario, self.seed,
+                agent.consigne, phrase if reponse else None,
+            )
+            agent.trace.ligne("debut", **agent.trace.entete)
         thread = threading.Thread(
-            target=self._executer_mission, args=(agent, phrase.strip()),
+            target=self._executer_mission, args=(agent, phrase),
             name=self.mission_id, daemon=True,
         )
         thread.start()
         self.thread_mission = thread
         return JSONResponse({"id": self.mission_id}, status_code=202)
 
+    def _photographier(self, trace: JournalMission, moment: str) -> None:
+        try:
+            articulations, pose = self._lire_etat_robot()
+        except Exception:
+            articulations, pose = None, None
+        trace.ligne("etat_bras", moment=moment, articulations=articulations, pose=pose)
+        if self.journaux.images:
+            try:
+                png = self._lire_image("top_rgb")
+            except Exception:
+                return
+            trace.image(moment, png)
+
     def _executer_mission(self, agent: _AgentInterface, phrase: str) -> None:
+        trace = agent.trace
+        erreur = None
+        if trace is not None:
+            self._photographier(trace, "avant")
         try:
             self.robot.verifier_arret()
             agent.process_instruction(phrase)
         except Exception as exc:
-            self.erreur_mission = f"Échec de la mission. {str(exc) or type(exc).__name__}"
+            erreur = f"Échec de la mission. {str(exc) or type(exc).__name__}"
+        if trace is not None:
+            self._photographier(trace, "apres")
 
-    def _publier_fin_mission(self) -> None:
-        # Côté HTTP, on constate la fin du thread sans attendre ni prendre son verrou.
-        if self.thread_mission is None or self.thread_mission.is_alive():
-            return
-        agent = self.agent
-        interruption = self.robot.arret.is_set()
-        erreur = _MESSAGE_ARRET if interruption else self.erreur_mission
-        if erreur is not None:
-            agent._log("mission", {}, error=erreur)
-            if interruption or agent.result is None or agent.result.status != "failure":
-                agent.result = MissionResult(
-                    status="failure", attempts=agent.attempts, last_error=erreur, explanation=erreur
-                )
-        self.thread_mission = None
+        # Un arrêt enregistré avant le verdict fait partie de la mission.
+        with self.verrou_mission:
+            interruption = self.robot.arret.is_set()
+            if interruption:
+                erreur = _MESSAGE_ARRET
+            if erreur is not None:
+                agent._log("mission", {}, error=erreur)
+                if interruption or agent.result is None or agent.result.status != "failure":
+                    agent.result = MissionResult(
+                        status="failure", attempts=agent.attempts, last_error=erreur, explanation=erreur
+                    )
+            if trace is not None and agent.result is not None:
+                trace.terminer(agent.result, agent.fournisseur)
+            agent.trace = None
+
+    def _constater_fin_mission(self) -> None:
+        if self.thread_mission is not None and not self.thread_mission.is_alive():
+            self.thread_mission = None
+
+    async def lire_journal(self, requete: Request) -> Response:
+        fichier = await run_in_threadpool(self.journaux.lire, requete.path_params["id"])
+        if fichier is None:
+            raise HTTPException(404, "Journal inconnu.")
+        nom, contenu = fichier
+        return Response(contenu, media_type="application/x-ndjson", headers={
+            "Content-Disposition": f'attachment; filename="{nom}"',
+            "Cache-Control": "no-store",
+        })
 
     def _arreter_sandbox(self) -> None:
         # SandboxClient.stop confirme par l'absence d'exception et renvoie None.
@@ -530,8 +603,10 @@ class _Interface:
             raise SandboxError("Arrêt refusé par la sandbox.")
 
     async def arreter(self, requete: Request) -> JSONResponse:
-        self._publier_fin_mission()
-        self.robot.arret.set()
+        self._constater_fin_mission()
+        with self.verrou_mission:
+            self.robot.arret.set()
+            self.journaux.evenement("arret_urgence", self.agent.trace)
         self.arrets_en_cours += 1
         try:
             await run_in_threadpool(self._arreter_sandbox)
@@ -544,14 +619,15 @@ class _Interface:
         self.etat_arret = "stopped"
         return JSONResponse({"stopped": True})
 
-    def _lire_profondeur(self) -> bytes:
-        if self.api_images is None:
-            self.api_images = self.api_factory()
-        return self.api_images.get_image("top_depth")
+    def _lire_image(self, vue: str) -> bytes:
+        with self.verrou_images:
+            if self.api_images is None:
+                self.api_images = self.api_factory()
+            return self.api_images.get_image(vue)
 
     async def lire_profondeur(self, requete: Request) -> Response:
         try:
-            png = await run_in_threadpool(self._lire_profondeur)
+            png = await run_in_threadpool(self._lire_image, "top_depth")
         except Exception as exc:
             raise HTTPException(502, f"Profondeur indisponible. {exc}") from exc
         return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
@@ -580,6 +656,7 @@ def create_app(
             Route("/ui/mission", interface.lancer_mission, methods=["POST"]),
             Route("/ui/answer", interface.repondre, methods=["POST"]),
             Route("/ui/stop", interface.arreter, methods=["POST"]),
+            Route("/ui/log/{id}", interface.lire_journal, methods=["GET"]),
             Route("/ui/depth", interface.lire_profondeur, methods=["GET"]),
         ],
         middleware=[

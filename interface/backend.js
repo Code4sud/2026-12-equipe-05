@@ -261,6 +261,7 @@ export function creerBackend(base, ui) {
       && typeof resultat.clarification_question === "string" ? resultat.clarification_question : null;
     if (nouvelleMission.id === missionAttendue || debutMission || scenarioChange) missionAttendue = null;
     mission = nouvelleMission;
+    ui.setJournalMission?.(base, nouvelleMission.id);
 
     // Une démo garde la main sur l'affichage jusqu'à une activité réelle.
     if (demoAffichee && !debutMission && !scenarioChange && !nouvelleMission.running && !question && !relireJournal) {

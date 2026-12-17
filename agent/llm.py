@@ -94,10 +94,12 @@ class FallbackModel:
         self, fournisseurs: list[tuple[str, TextModel]],
         journaliser: Callable[[dict, str | None], None] | None = None,
         verifier_arret: Callable[[], None] | None = None,
+        journaliser_reponse: Callable[[str, int, str], None] | None = None,
     ):
         self.fournisseurs = fournisseurs
         self.journaliser = journaliser
         self.verifier_arret = verifier_arret
+        self.journaliser_reponse = journaliser_reponse
 
     def complete_json(self, messages: list[dict], contrat: type[_Contrat]) -> tuple[_Contrat, str] | None:
         for fournisseur, modele in self.fournisseurs:
@@ -122,6 +124,8 @@ class FallbackModel:
                         if isinstance(exc, (requests.Timeout, TimeoutError)) else "Service injoignable."
                     )
                 else:
+                    if self.journaliser_reponse is not None:
+                        self.journaliser_reponse(fournisseur, essai, texte)
                     try:
                         objet = extraire_json(texte)
                     except ValueError as exc:

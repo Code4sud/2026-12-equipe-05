@@ -90,6 +90,12 @@ class FabriqueClients:
         return client
 
 
+@pytest.fixture(autouse=True)
+def _desactiver_journaux_par_defaut(monkeypatch):
+    monkeypatch.setenv("LOG_DIR", "")
+    monkeypatch.delenv("LOG_IMAGES", raising=False)
+
+
 def _client(**options):
     fabrique = FabriqueClients()
     options.setdefault("observer_factory", lambda api: StaticSceneObserver(SCENE))
@@ -176,7 +182,7 @@ def test_scenario_recree_agent_et_remet_journal_a_zero():
         assert 0 == apres["next"] < avant["next"]
         assert apres["scene"] is apres["plan"] is apres["result"] is None
         assert apres["mission"] == {
-            "id": "m1", "running": False, "scenario": "S2", "seed": 4,
+            "id": avant["mission"]["id"], "running": False, "scenario": "S2", "seed": 4,
             "loading": False, "journal_start": 0,
         }
         _verifier_erreur(client.post("/ui/answer", json={"text": "le grand"}), 409)
@@ -211,7 +217,6 @@ def test_missions_successives_et_journal_incremental():
         assert fabrique.clients[0].appels == []
 
         premiere = _lancer(client)
-        assert premiere == "m1"
         avant = _attendre_fin(client, premiere)
         assert avant["result"]["status"] == "success"
         assert avant["system"] == {"agent": "done", "robot": "idle", "vision": "ready"}
@@ -222,7 +227,7 @@ def test_missions_successives_et_journal_incremental():
         assert _etat(client, since=1)["journal"] == avant["journal"][1:]
 
         seconde = _lancer(client)
-        assert seconde == "m2"
+        assert seconde != premiere
         apres = _attendre_fin(client, seconde)
         assert apres["result"]["status"] == "success"
         delta = _etat(client, since=avant["next"])
@@ -246,8 +251,8 @@ def test_precision_courte_reprend_la_consigne_sur_le_meme_agent():
 
         reponse = client.post("/ui/answer", json={"text": "le grand"})
         assert reponse.status_code == 202
-        assert reponse.json() == {"id": "m2"}
-        apres = _attendre_fin(client, "m2")
+        assert reponse.json()["id"] != avant["mission"]["id"]
+        apres = _attendre_fin(client, reponse.json()["id"])
         assert apres["result"]["status"] == "success"
         assert apres["plan"]["actions"][0]["object_id"] == "rouge_grand"
         assert apres["journal"][:avant["next"]] == avant["journal"]
@@ -666,3 +671,158 @@ def test_telemetrie_en_arriere_plan_et_http_500(monkeypatch):
         while (etat := _etat(client))["pose"] is not None and time.monotonic() < limite:
             time.sleep(0.005)
         assert etat["pose"] is etat["joints"] is None
+
+
+def _lire_jsonl(chemin):
+    return [json.loads(ligne) for ligne in chemin.read_text(encoding="utf-8").splitlines()]
+
+
+def test_journal_mission_synthese_et_telechargement(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("LOG_IMAGES", "1")
+    monkeypatch.setattr(FauxClient, "get_state", lambda api: {
+        "joints": {"data": {"shoulder_pan": 30}}, "pose": {"data": {"z": 0.12}},
+    })
+    modele = ModeleTexte(OBJECTIF_JSON)
+    modele.tokens = {"total_tokens": 23}
+    client, fabrique = _client(modeles_factory=lambda: [("oreus", modele)])
+    with client:
+        assert client.post("/ui/scenario/S1", json={"seed": 3}).status_code == 200
+        identifiant = _lancer(client, "Amène le bleu à bon port.")
+        etat = _attendre_fin(client, identifiant)
+        fichier, = (tmp_path / "missions").glob("*.jsonl")
+        assert fichier.name.endswith(f"_S1_seed3_{identifiant}.jsonl")
+        lignes = _lire_jsonl(fichier)
+        assert lignes[0]["type"] == "debut"
+        assert lignes[0]["consigne"] == "Amène le bleu à bon port."
+        assert lignes[0]["mission_id"] == identifiant
+        assert [ligne for ligne in lignes if "name" in ligne] == etat["journal"]
+        assert [ligne["message"] for ligne in lignes if ligne.get("type") == "message"] == etat["messages"]
+        assert any(ligne.get("type") == "reponse_llm" and ligne["texte"] == OBJECTIF_JSON for ligne in lignes)
+        comprehension, = [ligne for ligne in lignes if ligne.get("type") == "comprehension"]
+        assert comprehension["fournisseur"] == "oreus"
+        assert comprehension["objectif"]["action"] == "move_object"
+        assert comprehension["justification"]
+        plan, = [ligne for ligne in lignes if ligne.get("type") == "plan"]
+        assert plan["plan"] == etat["plan"]
+        etats = [ligne for ligne in lignes if ligne.get("type") == "etat_bras"]
+        assert [ligne["moment"] for ligne in etats] == ["avant", "apres"]
+        assert all(ligne["pose"] == {"z": 0.12} for ligne in etats)
+        assert all(ligne["articulations"][0]["value"] == pytest.approx(math.pi / 6) for ligne in etats)
+        assert lignes[-1] == {"type": "resultat", "resultat": etat["result"]}
+        assert all(fichier.with_name(f"{fichier.stem}_{moment}.png").read_bytes().startswith(b"\x89PNG")
+                   for moment in ("avant", "apres"))
+        assert ("get_image", "top_rgb") not in fabrique.clients[0].appels
+
+        synthese, = _lire_jsonl(tmp_path / "missions.jsonl")
+        assert synthese == {
+            **{cle: lignes[0][cle] for cle in ("date", "scenario", "seed", "consigne", "reponse", "mission_id")},
+            "fournisseur": "oreus", "statut": "success", "tentatives": 1, "derniere_erreur": None,
+            "duree_s": synthese["duree_s"], "tokens_totaux": 23, "echecs_robot": 0,
+            "etapes_robot": sum(ligne["name"] == "robot_step" and "start" not in ligne["arguments"]
+                                for ligne in etat["journal"]),
+            "fichier": str(fichier.relative_to(tmp_path)),
+        }
+        assert synthese["duree_s"] >= 0 and synthese["etapes_robot"] > 0
+        assert _lire_jsonl(tmp_path / "evenements.jsonl")[0]["type"] == "chargement_scenario"
+
+    # Le téléchargement reste disponible après une relance du backend.
+    autre_client, _ = _client()
+    with autre_client:
+        telechargement = autre_client.get(f"/ui/log/{identifiant}", headers={"Origin": ORIGINE})
+        assert telechargement.status_code == 200
+        assert telechargement.content == fichier.read_bytes()
+        assert telechargement.headers["access-control-allow-origin"] == ORIGINE
+        assert telechargement.headers["content-disposition"] == f'attachment; filename="{fichier.name}"'
+        _verifier_erreur(autre_client.get("/ui/log/" + "0" * 32), 404)
+
+
+def test_journal_incremental_arret_et_chargement_pendant_la_mission(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOG_DIR", str(tmp_path))
+    client, fabrique = _client()
+    robot = fabrique.clients[0]
+    robot.bloquer_mouvement = True
+    with client:
+        identifiant = _lancer(client)
+        try:
+            assert robot.mouvement_commence.wait(5)
+            fichier, = (tmp_path / "missions").glob("*.jsonl")
+            avant = _lire_jsonl(fichier)
+            assert avant[-1]["name"] == "robot_step"
+            assert "start" not in avant[-1]["arguments"]
+            assert not (tmp_path / "missions.jsonl").exists()
+            assert client.get(f"/ui/log/{identifiant}").content == fichier.read_bytes()
+            _verifier_erreur(client.post("/ui/scenario/S2", json={"seed": 4}), 409)
+            assert client.post("/ui/stop").json() == {"stopped": True}
+            evenements = _lire_jsonl(tmp_path / "evenements.jsonl")
+            assert [ligne["type"] for ligne in evenements] == ["chargement_scenario", "arret_urgence"]
+            assert all(ligne["mission_id"] == identifiant for ligne in evenements)
+            assert _lire_jsonl(fichier) == avant + evenements
+        finally:
+            robot.mouvement_libere.set()
+
+        # Le résultat est persisté même sans interrogation de /ui/state.
+        limite = time.monotonic() + 5
+        synthese = tmp_path / "missions.jsonl"
+        while time.monotonic() < limite and (not synthese.exists() or not synthese.stat().st_size):
+            time.sleep(0.005)
+        assert _lire_jsonl(synthese)[0]["statut"] == "failure"
+        assert _attendre_fin(client, identifiant)["result"]["status"] == "failure"
+
+
+def test_journal_desactive_par_log_dir_vide(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LOG_IMAGES", "1")
+    client, fabrique = _client()
+    with client:
+        identifiant = _lancer(client)
+        assert _attendre_fin(client, identifiant)["result"]["status"] == "success"
+        assert client.post("/ui/stop").status_code == 200
+        _verifier_erreur(client.get(f"/ui/log/{identifiant}"), 404)
+    assert list(tmp_path.iterdir()) == []
+    assert not any(appel[0] == "get_image" for api in fabrique.clients for appel in api.appels)
+
+
+def test_erreur_ecriture_journal_ne_casse_pas_la_mission(tmp_path, monkeypatch, caplog):
+    fichier = tmp_path / "bloque"
+    fichier.touch()
+    monkeypatch.setenv("LOG_DIR", str(fichier))
+    client, _ = _client()
+    with client:
+        identifiant = _lancer(client)
+        assert _attendre_fin(client, identifiant)["result"]["status"] == "success"
+        assert client.post("/ui/stop").status_code == 200
+        _verifier_erreur(client.get(f"/ui/log/{identifiant}"), 404)
+    assert sum("Journal des missions indisponible" in ligne.message for ligne in caplog.records) == 1
+
+
+def test_erreur_image_facultative_ne_casse_pas_la_mission(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOG_DIR", str(tmp_path))
+    monkeypatch.setenv("LOG_IMAGES", "1")
+
+    def image_indisponible(api, vue):
+        raise SandboxError("Caméra indisponible.")
+
+    monkeypatch.setattr(FauxClient, "get_image", image_indisponible)
+    client, _ = _client()
+    with client:
+        assert _attendre_fin(client, _lancer(client))["result"]["status"] == "success"
+    assert list((tmp_path / "missions").glob("*.png")) == []
+
+
+def test_reponse_a_une_precision_dans_un_journal_distinct(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOG_DIR", str(tmp_path))
+    client, _ = _client()
+    with client:
+        avant = _attendre_fin(client, _lancer(client, CONSIGNE_AMBIGUE))
+        reponse = client.post("/ui/answer", json={"text": "le grand"})
+        assert reponse.status_code == 202
+        apres = _attendre_fin(client, reponse.json()["id"])
+
+    premiere, seconde = _lire_jsonl(tmp_path / "missions.jsonl")
+    assert premiere["statut"] == "clarification_needed"
+    assert seconde["statut"] == "success"
+    lignes = _lire_jsonl(tmp_path / seconde["fichier"])
+    assert lignes[0]["reponse"] == "le grand"
+    assert lignes[0]["consigne"] == seconde["consigne"] == CONSIGNE_AMBIGUE
+    assert [ligne for ligne in lignes if "name" in ligne] == apres["journal"][avant["next"]:]

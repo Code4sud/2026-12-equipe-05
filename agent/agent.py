@@ -363,6 +363,9 @@ class Agent:
         """Résumé des objets et plateaux. Le modèle ne reçoit pas d'image."""
         return _scene_summary(self._require_scene())
 
+    def _publier_plan_execute(self, plan: Plan) -> None:
+        """Point de publication avant la première commande du plan."""
+
     def _move_robot(self, plan_id: str | None = None) -> dict[str, Any]:
         """Exécute le plan du planificateur. Le modèle ne fournit pas de trajectoire."""
         scene = self._require_scene()
@@ -376,6 +379,7 @@ class Agent:
             raise AgentError(f"plan refusé : {exc}") from exc
         self.scene_before = scene
         self.executed_plan = resolved
+        self._publier_plan_execute(resolved)
         # Dès le premier ordre, la photo ne décrit plus la scène.
         self.scene = None
         self._arm_in_view = True

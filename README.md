@@ -60,6 +60,32 @@ JSON invalide est redemandé une fois avec l'erreur de validation. En cas
 d'échec ou de panne, l'agent essaie le fournisseur suivant, puis les règles
 locales. Les anciens appels d'outils restent disponibles pour le serveur MCP.
 
+### Journaux des missions
+
+Le backend écrit un fichier UTF-8 par mission dans
+`logs/missions/AAAA-MM-JJ_HHMMSS_<scénario ou libre>_seed<seed>_<id>.jsonl`.
+La seed vaut `NA` sans scénario chargé. Chaque ligne est un objet JSON.
+Les entrées `ToolLog` gardent leur format d'origine. Les autres lignes ont
+un champ `type` et décrivent le début, les messages, la compréhension, les
+plans exécutés, l'état du bras aux deux extrémités et le résultat. Le lien
+« Journal (.jsonl) » permet de télécharger le fichier depuis le panneau Journal.
+
+`logs/missions.jsonl` contient une synthèse par mission terminée, avec le
+temps en secondes, le statut, les jetons annoncés par les fournisseurs et
+les compteurs de commandes du bras. Les demandes d'arrêt et de chargement
+sont aussi enregistrées dans `logs/evenements.jsonl`. Une demande reçue
+pendant une mission figure également dans son fichier détaillé.
+
+`LOG_DIR` règle le dossier, avec les chemins relatifs résolus depuis la
+racine du dépôt. `LOG_DIR=` désactive la journalisation. `LOG_IMAGES=1`
+ajoute les PNG de la caméra du dessus avant et après la mission.
+
+Pour lire le statut et les jetons de chaque mission :
+
+```bash
+jq -r '[.scenario // "libre", .statut, .tokens_totaux] | @tsv' logs/missions.jsonl
+```
+
 ### Choisir les fournisseurs
 
 `LLM_PROVIDERS` vaut `oreus,gemini` par défaut. Par exemple,
