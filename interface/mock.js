@@ -153,13 +153,46 @@ window.MOCK = (() => {
   }
 
   /* =========================================================================
+     Commandes du robot (valeurs de config/settings.py)
+     ========================================================================= */
+
+  const APPROACH_Z = 0.12;
+  const PLACE_Z = 0.045;
+  const GRASP_Z = { small: 0.035, large: 0.06 };
+  const GRIPPER_OPEN_DEG = 60;
+  const GRIPPER_GRASP_DEG = 20;
+
+  // Retour en position repos par move_joints (degrés, hors pince).
+  const HOME_JOINTS_DEG = {
+    shoulder_pan: 0,
+    shoulder_lift: Math.round((ARM.home.shoulder_lift * 180) / Math.PI),
+    elbow_flex: Math.round((ARM.home.elbow_flex * 180) / Math.PI),
+    wrist_flex: Math.round((ARM.home.wrist_flex * 180) / Math.PI),
+  };
+
+  function findById(items, id) {
+    return items.find((item) => item.id === id);
+  }
+
+  // Arguments d'un move_pose au-dessus d'une position de la scène.
+  function above(position, z) {
+    return { x: position.x, y: position.y, z };
+  }
+
+  /* =========================================================================
      Démo scénarisée (S3), uniquement pour voir vivre le layout.
      Chaque entrée : [délai en ms depuis le début, action à jouer].
+     Le journal ne reçoit que des événements structurés (AgentUI.logEvent).
      ========================================================================= */
+
+  // Durée simulée d'une commande, puis pause avant la suivante.
+  const COMMAND_MS = 450;
+  const BETWEEN_COMMANDS_MS = 250;
 
   function DEMO(ui) {
     const steps = [];
     let clock = 0;
+    let commandCount = 0;
 
     // Programme `run` `delayMs` après l'étape précédente.
     function after(delayMs, run) {
@@ -167,42 +200,75 @@ window.MOCK = (() => {
       steps.push([clock, run]);
     }
 
-    // Les huit étapes d'un pick and place, avec les postures correspondantes.
-    function pickAndPlace(index, objectPan, destinationPan) {
-      after(700, () => {
-        ui.setActiveAction(index, "approach_object");
-        ui.setJoints(pose(objectPan, "high", GRIPPER_CLOSED, 0.2));
+    // Envoie une commande (et la posture affichée), puis son résultat.
+    // error : error_message simulé ; absent = succès.
+    function send({ action, step, tool, args, joints, error }) {
+      const id = `cmd_${++commandCount}`;
+      after(BETWEEN_COMMANDS_MS, () => {
+        if (step) ui.setActiveAction(action, step);
+        ui.setJoints(joints);
+        ui.logEvent({ type: "command", id, action, step, tool, args });
       });
-      after(700, () => {
-        ui.setActiveAction(index, "open_gripper");
-        ui.setJoints(pose(objectPan, "high", GRIPPER_OPEN, 0.2));
+      after(COMMAND_MS, () => {
+        const result = error
+          ? { success: false, error_message: error }
+          : { success: true };
+        ui.logEvent({ type: "command_result", command_id: id, ...result });
       });
-      after(700, () => {
-        ui.setActiveAction(index, "grasp_object");
-        ui.setJoints(pose(objectPan, "low", GRIPPER_OPEN, 0.2));
+    }
+
+    function decide(action, objectId, destinationId, reason, attempt = 1) {
+      ui.logEvent({
+        type: "plan",
+        action,
+        object_id: objectId,
+        destination_id: destinationId,
+        reason,
+        attempt,
       });
-      after(600, () => {
-        ui.setJoints(pose(objectPan, "low", GRIPPER_CLOSED, 0.2));
-      });
-      after(600, () => {
-        ui.setActiveAction(index, "lift_object");
-        ui.setJoints(pose(objectPan, "high", GRIPPER_CLOSED));
-      });
-      after(800, () => {
-        ui.setActiveAction(index, "move_to_destination");
-        ui.setJoints(pose(destinationPan, "high", GRIPPER_CLOSED));
-      });
-      after(700, () => {
-        ui.setActiveAction(index, "lower_object");
-        ui.setJoints(pose(destinationPan, "low", GRIPPER_CLOSED));
-      });
-      after(600, () => {
-        ui.setActiveAction(index, "release_object");
-        ui.setJoints(pose(destinationPan, "low", GRIPPER_OPEN));
-      });
-      after(600, () => {
-        ui.setActiveAction(index, "verify_result");
-        ui.setJoints(pose(destinationPan, "high", GRIPPER_CLOSED));
+    }
+
+    // Un pick and place complet : 9 commandes, puis la vérification.
+    // pans : orientation de la base vers l'objet puis vers le plateau.
+    function pickAndPlace(action, pans, approachZ = APPROACH_Z) {
+      const { object_id: objectId, destination_id: destinationId } = PLAN.actions[action];
+      const object = findById(SCENE.objects, objectId);
+      const target = object.position;
+      const drop = findById(SCENE.platforms, destinationId).position;
+      const [objectPan, dropPan] = pans;
+      const grasp = { action, tool: "move_gripper" };
+      const move = { action, tool: "move_pose" };
+
+      send({ ...move, step: "approach_object", args: above(target, approachZ),
+        joints: pose(objectPan, "high", GRIPPER_CLOSED, 0.2) });
+      send({ ...grasp, step: "open_gripper", args: { gripper: GRIPPER_OPEN_DEG },
+        joints: pose(objectPan, "high", GRIPPER_OPEN, 0.2) });
+      send({ ...move, step: "grasp_object", args: above(target, GRASP_Z[object.size]),
+        joints: pose(objectPan, "low", GRIPPER_OPEN, 0.2) });
+      send({ ...grasp, step: "grasp_object", args: { gripper: GRIPPER_GRASP_DEG },
+        joints: pose(objectPan, "low", GRIPPER_CLOSED, 0.2) });
+      send({ ...move, step: "lift_object", args: above(target, approachZ),
+        joints: pose(objectPan, "high", GRIPPER_CLOSED) });
+      send({ ...move, step: "move_to_destination", args: above(drop, approachZ),
+        joints: pose(dropPan, "high", GRIPPER_CLOSED) });
+      send({ ...move, step: "lower_object", args: above(drop, PLACE_Z),
+        joints: pose(dropPan, "low", GRIPPER_CLOSED) });
+      send({ ...grasp, step: "release_object", args: { gripper: GRIPPER_OPEN_DEG },
+        joints: pose(dropPan, "low", GRIPPER_OPEN) });
+      send({ ...move, step: "verify_result", args: above(drop, approachZ),
+        joints: pose(dropPan, "high", GRIPPER_CLOSED) });
+
+      after(400, () => {
+        ui.completeAction(action);
+        ui.logEvent({
+          type: "verification",
+          action,
+          check: "object_on_platform",
+          object_id: objectId,
+          expected: destinationId,
+          observed: destinationId,
+          ok: true,
+        });
       });
     }
 
@@ -222,51 +288,26 @@ window.MOCK = (() => {
     after(400, () => {
       ui.setPhase("understand");
       ui.setSystem({ agent: "thinking" });
-      ui.addThought("understand", "Consigne reçue, appel du parseur LLM.");
-    });
-
-    after(900, () => {
-      ui.addThought(
-        "understand",
-        "Objectif : <code>sort_objects</code>, "
-          + "règle : cubes → plateau <code>same_color_as_object</code>."
-      );
     });
 
     // --- Perception --------------------------------------------------------
-    after(700, () => {
+    after(1200, () => {
       ui.setPhase("perceive");
       ui.setSystem({ vision: "busy" });
-      ui.addThought("perceive", "Capture caméra du dessus, détection des cubes et plateaux.");
     });
 
     after(900, () => {
       ui.setScene(SCENE);
-      ui.addThought("perceive", "4 objets détectés (3 cubes, 1 balle), 3 plateaux.");
       ui.addMessage("agent", "J'ai identifié les cubes et les zones de dépôt.");
     });
 
-    after(500, () => {
-      ui.addThought(
-        "perceive",
-        "La balle jaune est ignorée : la règle ne concerne que les cubes.",
-        "warn"
-      );
-    });
-
     // --- Planification -----------------------------------------------------
-    after(600, () => {
+    after(900, () => {
       ui.setPhase("plan");
-      ui.addThought("plan", "Ordre choisi : du plus proche de la pince au plus éloigné.");
     });
 
-    after(700, () => {
+    after(800, () => {
       ui.setPlan(PLAN);
-      ui.addThought(
-        "plan",
-        "Plan validé : 3 actions, 24 étapes, toutes dans l'espace de travail.",
-        "ok"
-      );
       ui.addMessage("agent", "Je prépare les manipulations.");
     });
 
@@ -276,64 +317,54 @@ window.MOCK = (() => {
       ui.setSystem({ agent: "executing", robot: "moving" });
       ui.highlight("cube_blue_1");
       ui.addMessage("agent", "Déplacement du cube bleu en cours.", "progress");
-      ui.addThought("execute", "Approche de <code>cube_blue_1</code> par le dessus.");
+      decide(0, "cube_blue_1", "platform_blue", "same_color");
     });
-    pickAndPlace(0, 0.36, -0.31);
-    after(300, () => {
-      ui.completeAction(0);
-      ui.addThought("verify", "cube_blue_1 détecté sur platform_blue.", "ok");
-    });
+    pickAndPlace(0, [0.36, -0.31]);
 
     // --- Exécution : cube rouge, avec un échec puis une reprise ------------
     after(400, () => {
-      ui.setActiveAction(1, "approach_object");
       ui.highlight("cube_red_1");
-      ui.setJoints(pose(-0.54, "high", GRIPPER_CLOSED));
       ui.addMessage("agent", "Déplacement du cube rouge en cours.", "progress");
+      decide(1, "cube_red_1", "platform_red", "same_color");
     });
-    after(700, () => {
-      ui.addThought(
-        "execute",
-        "MoveIt failed sur l'approche : nouvelle tentative avec une approche plus haute.",
-        "error"
-      );
+    send({
+      action: 1,
+      step: "approach_object",
+      tool: "move_pose",
+      args: above(findById(SCENE.objects, "cube_red_1").position, APPROACH_Z),
+      joints: pose(-0.54, "high", GRIPPER_CLOSED),
+      error: "MoveIt: no motion plan found",
+    });
+    after(100, () => {
       ui.setSystem({ robot: "error" });
       ui.setJoints(pose(-0.54, "home", GRIPPER_CLOSED));
     });
     after(900, () => {
       ui.setSystem({ robot: "moving" });
-      ui.addThought("execute", "Nouvelle approche réussie.", "ok");
+      decide(1, "cube_red_1", "platform_red", "retry_higher_approach", 2);
     });
-    pickAndPlace(1, -0.54, -0.71);
-    after(300, () => {
-      ui.completeAction(1);
-      ui.addThought("verify", "cube_red_1 détecté sur platform_red.", "ok");
-    });
+    pickAndPlace(1, [-0.54, -0.71], 0.15);
 
     // --- Exécution : cube jaune --------------------------------------------
     after(400, () => {
       ui.highlight("cube_yellow_1");
       ui.addMessage("agent", "Déplacement du cube jaune en cours.", "progress");
+      decide(2, "cube_yellow_1", "platform_yellow", "same_color");
     });
-    pickAndPlace(2, -0.21, 0.39);
-    after(300, () => {
-      ui.completeAction(2);
-      ui.addThought("verify", "cube_yellow_1 détecté sur platform_yellow.", "ok");
-    });
+    pickAndPlace(2, [-0.21, 0.39]);
 
     // --- Vérification ------------------------------------------------------
     after(400, () => {
       ui.setPhase("verify");
       ui.highlight(null);
-      ui.setSystem({ agent: "verifying", robot: "moving" });
-      ui.setJoints(JOINTS);
-      ui.addThought("verify", "Retour en position repos, nouvelle capture de la scène.");
+      ui.setSystem({ agent: "verifying" });
     });
+    send({ tool: "move_joints", args: HOME_JOINTS_DEG, joints: JOINTS });
 
-    after(1000, () => {
+    after(800, () => {
       ui.setPhase("done");
       ui.setSystem({ agent: "done", robot: "idle", vision: "ready" });
-      ui.addThought("verify", "3 cubes sur le plateau de leur couleur.", "ok");
+      ui.logEvent({ type: "verification", check: "cubes_sorted", expected: 3, observed: 3, ok: true });
       ui.setResult({
         status: "success",
         attempts: 4,

@@ -30,7 +30,7 @@ Puis ouvrir http://127.0.0.1:8765. « Rejouer une démo » joue une mission S3 s
 
 ## Layout
 
-Pensé pour la présentation : la caméra seule au centre, l'agent qui parle à gauche, l'agent qui raisonne à droite.
+Pensé pour la présentation : la caméra seule au centre, l'agent qui parle à gauche, le plan et le journal de ce qu'il fait à droite.
 
 | Zone | Contenu | Données (`agent/models.py`) |
 |---|---|---|
@@ -38,7 +38,7 @@ Pensé pour la présentation : la caméra seule au centre, l'agent qui parle à 
 | Gauche | Conversation (consigne, réponses, demandes de précision, micro) | `Instruction.clarification_needed` |
 | Centre | Caméra du dessus avec détections, caméra pince en incrustation, résultat de la mission en bandeau | `Scene` (pixels dans l'image du dessus, 1280×720), `MissionResult` |
 | Droite haut | Plan d'action : phase en cours, progression, étapes | `Plan.actions[].steps` |
-| Droite milieu | Raisonnement horodaté par phase | — |
+| Droite milieu | Journal : décision, commandes envoyées et leur résultat, vérification (voir ci-dessous) | événements `AgentUI.logEvent` |
 | Droite bas | Articulations (animées d'une position à l'autre, en degrés) et scène détectée (objets et plateaux, positions en mètres) | `Scene` |
 
 ## Brancher le backend
@@ -47,8 +47,8 @@ Tout passe par `window.AgentUI` (`app.js`) :
 
 ```js
 AgentUI.addMessage("agent", "texte", "question")   // variantes : progress | question | error
-AgentUI.addThought("perceive", "texte", "warn")    // phases : understand, perceive, plan, execute, verify
-AgentUI.setPhase("plan")
+AgentUI.logEvent(event)                            // journal, voir « Journal structuré »
+AgentUI.setPhase("plan")                           // understand, perceive, plan, execute, verify, done
 AgentUI.setScene(scene)                            // Scene
 AgentUI.setPlan(plan)                              // Plan
 AgentUI.setActiveAction(0, "grasp_object")
@@ -61,3 +61,45 @@ AgentUI.setCamera("top", url)                     // déjà alimenté par camera
 ```
 
 Les `TODO` dans `app.js` marquent les points à brancher : envoi de la consigne, arrêt d'urgence.
+
+## Journal structuré
+
+Le panneau « Journal » montre, pour chaque action, la décision, chaque commande envoyée au robot avec son résultat, puis la vérification. Il ne reçoit que des événements structurés via `AgentUI.logEvent(event)`. L'interface construit elle-même le texte affiché à partir des champs (identifiants de la scène, nombres, codes), et tout est échappé : aucun texte libre venu de l'extérieur n'est affiché tel quel, et aucun LLM ne réécrit l'historique (exigence de l'issue #15).
+
+Quatre types d'événements :
+
+```js
+// Décision : quel objet va où, et pourquoi.
+{ type: "plan", action: 0, object_id: "cube_blue_1", destination_id: "platform_blue",
+  reason: "same_color", attempt: 1 }
+
+// Commande envoyée : outil du client robot et ses arguments.
+{ type: "command", id: "cmd_1", action: 0, step: "approach_object",
+  tool: "move_pose", args: { x: 0.21, y: 0.08, z: 0.12 } }
+{ type: "command", id: "cmd_2", action: 0, step: "open_gripper",
+  tool: "move_gripper", args: { gripper: 60 } }
+{ type: "command", id: "cmd_29", tool: "move_joints",
+  args: { shoulder_pan: 0, shoulder_lift: -57, elbow_flex: 80, wrist_flex: 34 } }
+
+// Résultat d'une commande : success, ou error_message (tel que remonté par la sandbox).
+{ type: "command_result", command_id: "cmd_1", success: true }
+{ type: "command_result", command_id: "cmd_1", success: false,
+  error_message: "MoveIt: no motion plan found" }
+
+// Vérification : attendu, observé, ok / ko.
+{ type: "verification", action: 0, check: "object_on_platform", object_id: "cube_blue_1",
+  expected: "platform_blue", observed: "platform_blue", ok: true }
+{ type: "verification", check: "cubes_sorted", expected: 3, observed: 3, ok: true }
+```
+
+| Champ | Rôle |
+|---|---|
+| `action` | Index de l'action dans `Plan.actions` (optionnel). Affiché « action 1, 2… ». |
+| `object_id`, `destination_id` | Identifiants de la `Scene`, affichés « cube petit bleu », « plateau bleu ». |
+| `reason`, `check` | Codes traduits par `REASON_FR` et `CHECK_FR` (`app.js`) ; un code inconnu s'affiche tel quel. |
+| `step` | Étape de `PICK_AND_PLACE_STEPS`, traduite par `STEP_FR`. |
+| `tool`, `args` | `move_pose` (x, y, z en mètres), `move_joints` (degrés), `move_gripper` (`gripper` en degrés), comme dans `robot/robot_api.py`. |
+| `id`, `command_id` | Lient un résultat à sa commande. Sans `command_id`, le résultat va à la dernière commande en attente. |
+| `expected`, `observed` | Identifiant de la scène, nombre, texte ou petit objet `{ clé: valeur }`. |
+
+Rendu : une commande s'affiche en attente (point bleu), puis passe à ✓ quand son résultat arrive, ou à ✕ avec l'`error_message`. En tête du panneau, un compteur indique le nombre de commandes et d'échecs. La démo S3 (`MOCK.DEMO`) émet ces événements, y compris un échec MoveIt suivi d'une reprise.

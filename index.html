@@ -73,7 +73,7 @@
       </div>
     </section>
 
-    <!-- Droite : plan, raisonnement, robot et scène -->
+    <!-- Droite : plan, journal (décision, commande, vérification), robot et scène -->
     <div class="col-right">
       <section class="panel panel-plan" aria-labelledby="plan-title">
         <header class="panel-head">
@@ -87,11 +87,12 @@
         </div>
       </section>
 
-      <section class="panel panel-cot" aria-labelledby="cot-title">
+      <section class="panel panel-log" aria-labelledby="log-title">
         <header class="panel-head">
-          <h2 id="cot-title">Raisonnement</h2>
+          <h2 id="log-title">Journal</h2>
+          <span class="panel-meta" id="log-meta"></span>
         </header>
-        <ol class="cot-log" id="cot-log" aria-live="polite"></ol>
+        <ol class="event-log" id="event-log" aria-live="polite"></ol>
       </section>
 
       <section class="panel panel-world" aria-labelledby="world-title">
