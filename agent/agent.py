@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 import time
 from datetime import datetime, timezone
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -218,8 +218,14 @@ class Agent:
         memory: ConversationMemory | None = None,
         parser: LanguageModel | None = None,
         max_attempts: int = MAX_ATTEMPTS,
+        grasp_check: Callable[[Any, Scene], Any] | None = None,
     ):
+        """``grasp_check(action, scene_avant)`` contrôle la prise entre la saisie
+        et le dépôt (``verification.GraspChecker``). Il renvoie un objet à
+        attributs ``ok`` et ``reason``. ``None`` : saisie et dépôt s'enchaînent.
+        """
         self._api = api
+        self._grasp_check = grasp_check
         self._observer = observer
         self._verifier = verifier
         self.memory = memory or ConversationMemory()
@@ -231,6 +237,10 @@ class Agent:
         self.instruction: Instruction | None = None
         self.plan: Plan | None = None
         self.plan_id: str | None = None
+        # Scène et plan de la dernière exécution : le vérificateur en a besoin
+        # pour savoir quel objet devait aller où (les ids changent d'une vue à l'autre).
+        self.scene_before: Scene | None = None
+        self.executed_plan: Plan | None = None
         self.result: MissionResult | None = None
         self.attempts = 0
         self.last_error: str | None = None
@@ -336,19 +346,69 @@ class Agent:
         except PlanningError as exc:
             # Un plan refusé n'a encore rien envoyé : rien à arrêter.
             raise AgentError(f"plan refusé : {exc}") from exc
+        self.scene_before = scene
+        self.executed_plan = resolved
         # Dès le premier ordre, la photo ne décrit plus la scène.
         self.scene = None
         self._arm_in_view = True
+        grasps: list[dict[str, Any]] = []
+        if self._grasp_check is None:
+            trace = self._execute(steps)
+        else:
+            trace = self._execute_checked(resolved, scene, grasps)
+        if steps[-1]["type"] == "place":  # après une saisie seule, l'objet reste dans la pince
+            self._clear_view()
+        result: dict[str, Any] = {"executed": len(trace), "steps": [entry["action"] for entry in trace]}
+        if self._grasp_check is not None:
+            result["grasp_checks"] = grasps
+        return result
+
+    def _execute_checked(self, plan: Plan, scene: Scene, grasps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Action par action : saisie, contrôle de la prise, puis dépôt."""
+        trace: list[dict[str, Any]] = []
+        for action in plan.actions:
+            pick, *place = to_controller_steps(Plan(actions=[action]), scene)
+            trace += self._execute([pick])
+            check = self._grasp_check(action, scene)
+            grasps.append({"object": action.object_id, "ok": bool(check.ok), "reason": check.reason})
+            if not check.ok:
+                self._release_and_retract(pick, may_hold=getattr(check, "may_hold", True))
+                self.last_error = f"prise ratée sur {action.object_id} : {check.reason}"
+                raise AgentError(self.last_error)
+            if place:
+                trace += self._execute(place)
+        return trace
+
+    def _execute(self, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Étapes du contrôleur. Un échec (MoveIt ``success: false``, timeout) coupe tout."""
         try:
-            trace = execute_plan(self._api, steps)
+            return execute_plan(self._api, steps)
         except _CONTROLLER_ERRORS as exc:
             emergency_stop(self._api)
             self._clear_view()
             self.last_error = str(exc)
             raise AgentError(f"échec du contrôleur : {exc}") from exc
-        if steps[-1]["type"] == "place":  # après une saisie seule, l'objet reste en place
+
+    def _release_and_retract(self, pick: dict[str, Any], may_hold: bool = True) -> None:
+        """Après une prise ratée : pince ouverte, puis bras sorti de l'image.
+
+        Si la pince peut tenir un objet (mauvais cube, ou bon cube mal vu), elle
+        redescend d'abord à la hauteur de saisie : rien ne tombe de haut.
+        """
+        release: list[dict[str, Any]] = []
+        if may_hold:
+            release += [
+                {"type": "approach", "x": pick["x"], "y": pick["y"]},
+                {"type": "lower", "x": pick["x"], "y": pick["y"], "z": pick["z"]},
+            ]
+        release.append({"type": "open"})
+        try:
+            execute_plan(self._api, release)
+        except _CONTROLLER_ERRORS as exc:
+            emergency_stop(self._api)
             self._clear_view()
-        return {"executed": len(steps), "steps": [entry["action"] for entry in trace]}
+            raise AgentError(f"échec du contrôleur pendant le repli : {exc}") from exc
+        self._clear_view()
 
     def _control_gripper(self, state: str) -> dict[str, Any]:
         """Ouvre ou ferme la pince. Un état, jamais un angle."""
@@ -369,8 +429,11 @@ class Agent:
         """Nouvelle observation, puis verdict du vérificateur injecté (#10)."""
         if self.instruction is None:
             raise AgentError("aucune consigne à vérifier")
+        before, plan = self.scene_before, self.executed_plan
         self.call_tool("observe_scene")
-        self.result = self._verifier.verify(self.instruction, self._require_scene())
+        self.result = self._verifier.verify(
+            self.instruction, self._require_scene(), before=before, plan=plan
+        )
         return self.result.model_dump()
 
     def _ask_clarification(self, question: str) -> dict[str, Any]:
@@ -452,6 +515,13 @@ class Agent:
         assert self.result is not None
         return self.result.model_copy(update={"attempts": self.attempts})
 
+    def _reset_mission(self) -> None:
+        self.result = None
+        self.last_error = None
+        self.attempts = 0
+        self.scene_before = None
+        self.executed_plan = None
+
     def process_instruction(self, phrase: str) -> MissionResult:
         """Mission complète, sans modèle : consigne, observation, plan, exécution, vérification.
 
@@ -459,9 +529,7 @@ class Agent:
         une nouvelle observation, ``max_attempts`` tentatives au maximum, puis un
         échec explicite.
         """
-        self.result = None
-        self.last_error = None
-        self.attempts = 0
+        self._reset_mission()
         try:
             instruction = self._read_consigne(phrase)
         except ObservationError as exc:
@@ -513,9 +581,7 @@ class Agent:
     ) -> MissionResult:
         """Mission pilotée par le modèle : il n'a que les six outils, jamais la sandbox."""
         driver = model or FallbackToolModel(self)
-        self.result = None
-        self.last_error = None
-        self.attempts = 0
+        self._reset_mission()
         try:
             instruction = self._read_consigne(phrase)
         except ObservationError as exc:

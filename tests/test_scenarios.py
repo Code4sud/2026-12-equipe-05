@@ -120,7 +120,7 @@ def test_s1_fails_when_the_new_image_does_not_show_the_deposit():
         observer=StaticSceneObserver(after, repeat=[before, after]),
     )
     assert result.status == "failure"
-    assert "n'est pas sur" in result.explanation
+    assert "absent du plateau bleu" in result.explanation
 
 
 class PhotoRobot(FakeRobot):
@@ -149,7 +149,7 @@ def test_recorded_photos_give_a_plan_inside_the_workspace(scenario, target):
             assert WORKSPACE[axis][0] <= value <= WORKSPACE[axis][1]
     # Les images ne changent pas : le dépôt ne doit pas être confirmé.
     assert result.status == "failure"
-    assert "n'est pas sur" in result.last_error
+    assert "absent du plateau" in result.last_error
 
 
 def test_the_arm_leaves_the_view_first_and_the_gripper_opens_before_going_down():

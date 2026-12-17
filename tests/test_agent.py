@@ -75,7 +75,7 @@ class FailingVerifier:
     def __init__(self):
         self.calls = 0
 
-    def verify(self, instruction, scene) -> MissionResult:
+    def verify(self, instruction, scene, **_context) -> MissionResult:
         self.calls += 1
         return MissionResult(
             status="failure",

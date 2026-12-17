@@ -66,7 +66,31 @@ Sans ces réglages, `make_model()` renvoie `None` et l'agent retombe sur `parse_
 
 ### En attente des modules voisins
 
-`CameraSceneObserver` lit les caméras de la sandbox et appelle `observe()`. Le serveur MCP l'utilise : `observe_scene` renvoie donc la scène réelle. `SCENE_FILE` remplace les caméras pour un essai sans bras. Le vérificateur (#10) reste à écrire. `StaticSceneObserver` et `AlwaysSuccessVerifier` servent aux tests.
+`CameraSceneObserver` lit les caméras de la sandbox et appelle `observe()`. Le serveur MCP l'utilise : `observe_scene` renvoie donc la scène réelle, et `verify_result` passe par `SceneVerifier`. `SCENE_FILE` remplace les caméras pour un essai sans bras : le serveur garde alors `AlwaysSuccessVerifier`, car une vraie vérification sur une scène figée conclurait toujours à l'échec. `StaticSceneObserver` et `AlwaysSuccessVerifier` servent aux tests.
+
+## Vérification du résultat (#10)
+
+Envoyer les commandes ne suffit pas : `verification/verifier.py` relit la scène et la confronte à la consigne.
+
+- **Saisie** (`verify_grasp`) : la caméra pince voit un objet de la bonne couleur, ou, vue du dessus, l'objet est vu au moins 3 cm plus haut qu'au départ (il suit la pince). Un objet d'une autre couleur dans la pince, un cube resté à sa place ou poussé à côté (toujours à hauteur de table) sont des échecs. Un cube qui n'est plus sur la table ne compte comme saisi que si le bras est sorti de l'image : sinon le bras peut le cacher. Un voisin identique déjà présent au même endroit n'est jamais pris pour la cible.
+- **Dépôt** (`verify_placement`) : le centre du cube est dans le plateau visé (`on_tray` de la vision, sinon `TRAY_HALF_SIZE`), son dessus est sous `PLACED_TOP_Z_MAX` (sinon il est encore tenu), ni lui ni le plateau ne sont en partie cachés, et le cube choisi a bien quitté sa place (pas un cube identique à côté). Les ids de la vision changent d'une image à l'autre : l'objet est retrouvé par type, couleur et taille, le plateau par couleur et position.
+- **Mission** (`verify_mission`) : saisie pour `pick_object`, dépôt de chaque action pour `move_object`. Pour un tri, les règles et les exceptions sont résolues sur la scène de départ (`planner.sort_assignments`), puis chaque cube du plan est retrouvé sur son plateau et chaque cube déjà rangé y est encore : un cube tombé, caché ou resté dans la pince fait échouer le tri.
+- **Compte-rendu** (`build_report`) : phrase écrite à partir des faits seulement. Exemple : « Vu : 3 objets (…) et 1 plateau (bleu). Choisi : petit cube bleu (cube_blue_1), saisi en (0.200, 0.000) m, vers le plateau bleu (platform_blue_1), dépôt visé en (0.300, 0.150) m. Seconde observation : petit cube bleu absent du plateau bleu : le plus proche est à 10.0 cm de son centre. Résultat : échec. »
+
+Branchement dans l'agent :
+
+```python
+from verification import GraspChecker, SceneVerifier
+
+agent = Agent(
+    api=api,
+    observer=observer,
+    verifier=SceneVerifier(api),                 # caméra pince pour une simple saisie
+    grasp_check=GraspChecker(api, observer),     # contrôle entre saisie et dépôt
+)
+```
+
+L'agent passe au vérificateur la scène et le plan de la tentative (`before=`, `plan=`). Avec `grasp_check`, il exécute action par action : saisie, contrôle de la prise, dépôt. `GraspChecker` lit la caméra pince ; si elle ne confirme pas, il sort le bras de l'image puis relit la vue du dessus. Une prise ratée redescend à la hauteur de saisie avant d'ouvrir la pince (sauf si la caméra pince l'a vue vide), sort le bras de l'image, puis la boucle observe à nouveau et replanifie. Un mouvement `success: false` déclenche `emergency_stop` puis le même chemin. Au plus `MAX_ATTEMPTS` tentatives, puis un échec explicite avec `last_error`. Sans `grasp_check`, saisie et dépôt s'enchaînent comme avant.
 
 ## Vision et calibration
 

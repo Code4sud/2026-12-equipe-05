@@ -27,6 +27,7 @@ from agent.agent import Agent, AgentError
 from agent.models import Scene
 from agent.perception import AlwaysSuccessVerifier, CameraSceneObserver
 from robot.robot_api import SandboxClient
+from verification import SceneVerifier
 
 _PATH = "/mcp"
 
@@ -55,14 +56,16 @@ def build_agent() -> Agent:
     """Agent branché sur la sandbox. ``SCENE_FILE`` remplace les caméras pour un essai sans bras."""
     api = SandboxClient()
     scene_file = os.environ.get("SCENE_FILE", "").strip()
-    observer = FileSceneObserver(scene_file) if scene_file else CameraSceneObserver(api)
-    return Agent(
-        api=api,
-        observer=observer,
-        verifier=AlwaysSuccessVerifier(
-            "Mouvement exécuté. La vérification visuelle automatique n'est pas encore branchée."
-        ),
-    )
+    if scene_file:
+        # Scène figée : une vraie vérification conclurait toujours à l'échec.
+        return Agent(
+            api=api,
+            observer=FileSceneObserver(scene_file),
+            verifier=AlwaysSuccessVerifier(
+                "Mouvement exécuté. Scène lue dans un fichier : pas de vérification visuelle."
+            ),
+        )
+    return Agent(api=api, observer=CameraSceneObserver(api), verifier=SceneVerifier(api))
 
 
 def create_server(agent: Agent, token: str) -> MCPServer:

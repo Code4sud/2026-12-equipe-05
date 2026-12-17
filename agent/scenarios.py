@@ -10,22 +10,15 @@ from __future__ import annotations
 from agent.agent import Agent
 from agent.models import MissionResult
 from agent.perception import CameraSceneObserver
-from agent.verifier import verify_deposit
 from robot.robot_api import SandboxError
 from robot.robot_controller import clear_view
+from verification import SceneVerifier
 
 
 PHRASES = {
     "S1": "Dépose le cube bleu sur le plateau bleu.",
     "S2": "Dépose le grand cube jaune sur le plateau de droite.",
 }
-
-
-class DepositVerifier:
-    """Vérificateur branché sur ``verify_deposit``."""
-
-    def verify(self, instruction, scene):
-        return verify_deposit(instruction, scene)
 
 
 def run_seed(api, scenario: str, seed: int, observer=None) -> tuple[MissionResult, Agent]:
@@ -38,7 +31,7 @@ def run_seed(api, scenario: str, seed: int, observer=None) -> tuple[MissionResul
     agent = Agent(
         api=api,
         observer=observer or CameraSceneObserver(api),
-        verifier=DepositVerifier(),
+        verifier=SceneVerifier(api),
     )
     return agent.process_instruction(PHRASES[scenario]), agent
 
