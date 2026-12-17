@@ -1,6 +1,6 @@
 /* Flux caméra de la sandbox.
-   Mêmes routes que robot/robot_api.py (IMAGE_VIEWS) et même adresse par défaut
-   que config/settings.py (SANDBOX_BASE_URL). Autre sandbox : ?sandbox=http://hote:port
+   Mêmes routes que robot/robot_api.py (IMAGE_VIEWS).
+   Adresse via ?sandbox=http://hote:port ou window.SANDBOX_API_URL avant ce module.
 
    L'API renvoie une image PNG fixe par requête : on la redemande en boucle,
    une requête à la fois par caméra, au plus toutes les INTERVAL_MS.
@@ -10,9 +10,8 @@
    octets depuis la page. Il faudra passer par le backend (proxy). */
 
 (() => {
-  const DEFAULT_SANDBOX = SANDBOX_API_URL;
   const params = new URLSearchParams(location.search);
-  const BASE = (params.get("sandbox") || DEFAULT_SANDBOX).replace(/\/$/, "");
+  const BASE = (params.get("sandbox") || window.SANDBOX_API_URL || "").trim().replace(/\/$/, "");
   const INTERVAL_MS = Number(params.get("cam_ms")) || 500;
   const FAILS_BEFORE_ERROR = 3;
 
@@ -25,7 +24,7 @@
   const ui = window.AgentUI;
   const fpsLabel = document.getElementById("cam-fps");
 
-  let live = true;
+  let live = false;
 
   let frameCount = 0;
 
@@ -108,6 +107,7 @@
   }
 
   function start() {
+    if (!BASE) return;
     live = true;
     feeds.forEach((feed) => {
       setStatus(feed, "waiting");
@@ -123,24 +123,31 @@
     });
   }
 
+  window.AgentCameras = { BASE, ROUTES, start, stop };
+  const liveToggle = document.getElementById("live-toggle");
+  if (!BASE) {
+    liveToggle.checked = false;
+    liveToggle.disabled = true;
+    fpsLabel.textContent = "Sandbox non configurée";
+    return;
+  }
+
   // Compteur d'images par seconde, toutes caméras confondues.
   setInterval(() => {
     fpsLabel.textContent = live ? `${frameCount} img/s` : "en pause";
     frameCount = 0;
   }, 1000);
 
-  document.getElementById("live-toggle").addEventListener("change", (event) => {
+  liveToggle.addEventListener("change", (event) => {
     if (event.target.checked) start();
     else stop();
   });
-
-  window.AgentCameras = { BASE, ROUTES, start, stop };
 
   // Une image en cours de chargement retarde l'événement load de la page.
   // Lancé trop tôt, le flux en a toujours une en vol : load ne se déclenche
   // jamais et l'onglet tourne en chargement sans fin. On attend donc load.
   function startWhenLoaded() {
-    if (document.getElementById("live-toggle").checked) start();
+    if (liveToggle.checked) start();
   }
 
   if (document.readyState === "complete") startWhenLoaded();
