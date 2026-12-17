@@ -76,14 +76,16 @@ JOINT_NAMES = tuple(JOINT_LIMITS)
 SCENARIO_IDS = ("S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9")
 
 # --- Volume de travail utilisé (issue #6) ----------------------------------
-# Boîte conservatrice pour le point piloté, à l'intérieur des limites de l'API.
-# La portée au bout des mâchoires est contrôlée séparément par le planificateur.
+# Boîte de sécurité à l'intérieur des limites de l'API (±0,5 m). En mode
+# joints, les cibles sont au bout des mâchoires : la boîte doit couvrir toute la
+# zone des objets (jusqu'à ~0,42 m). La portée réelle est contrôlée par la
+# cinématique inverse et TOP_DOWN_MAX_RADIUS_M.
 
 WORKSPACE = {
     "x": (float(os.environ.get("WS_X_MIN", "0.05")),
-          float(os.environ.get("WS_X_MAX", "0.35"))),
-    "y": (float(os.environ.get("WS_Y_MIN", "-0.30")),
-          float(os.environ.get("WS_Y_MAX", "0.30"))),
+          float(os.environ.get("WS_X_MAX", "0.45"))),
+    "y": (float(os.environ.get("WS_Y_MIN", "-0.45")),
+          float(os.environ.get("WS_Y_MAX", "0.45"))),
     # z = -0.02 correspond à la surface de la table (origine : 2 cm au-dessus).
     "z": (float(os.environ.get("WS_Z_MIN", "-0.02")),
           float(os.environ.get("WS_Z_MAX", "0.35"))),
@@ -105,7 +107,7 @@ SAFE_POSE = (
 OBSERVE_PAN_DEG = float(os.environ.get("OBSERVE_PAN_DEG", "90.0"))
 
 # Altitude de passage au-dessus d'un objet ou d'un plateau.
-APPROACH_Z = float(os.environ.get("APPROACH_Z", "0.12"))
+APPROACH_Z = float(os.environ.get("APPROACH_Z", "0.08"))
 
 # Altitude de saisie selon la taille du cube (centre de la pince sur le cube).
 GRASP_Z_SMALL = float(os.environ.get("GRASP_Z_SMALL", "0.035"))
@@ -180,7 +182,7 @@ GRASP_MODE = os.environ.get("GRASP_MODE", "joints")
 if GRASP_MODE not in ("pose", "joints"):
     raise ValueError("GRASP_MODE doit valoir pose ou joints")
 
-GRASP_MAX_TILT_DEG = float(os.environ.get("GRASP_MAX_TILT_DEG", "35"))
+GRASP_MAX_TILT_DEG = float(os.environ.get("GRASP_MAX_TILT_DEG", "45"))
 GRASP_STEP_M = float(os.environ.get("GRASP_STEP_M", "0.015"))
 # Décalage signé du centre de prise ouvert le long de +X de gripper_frame_link.
 # Valeur initiale à mesurer pour GRIPPER_OPEN et la taille de cube utilisée.

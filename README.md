@@ -244,10 +244,29 @@ sur le cube s'arrête avant la consigne et contrôler le cadrage de la caméra
 pince à la hauteur de saisie. Vérifier ensuite `GRASP_Z_SMALL`,
 `GRASP_Z_LARGE`, `PLACE_Z` et `APPROACH_Z` sur les images de la
 sandbox. `GRASP_STEP_M` (0,015 m) fixe l'espacement maximal entre cibles
-et `GRASP_MAX_TILT_DEG` (35°) l'écart maximal à la verticale. Observer
+et `GRASP_MAX_TILT_DEG` (45°) l'écart maximal à la verticale. Observer
 la trajectoire entre deux cibles articulaires et le dégagement de la pince,
 du cube et des autres objets. L'erreur de calibration de la vue du dessus
 reste de l'ordre de 1 à 2 cm.
+
+**Réglages retenus pour la portée.** Avec l'approche à 12 cm et 35°
+d'inclinaison, le trajet complet n'était atteignable qu'entre 25 et 32 cm de
+la base : l'approche, pas la saisie, limitait. Par défaut, `APPROACH_Z` vaut
+désormais 0,08 m (au-dessus d'un grand cube d'environ 5 cm) et
+`GRASP_MAX_TILT_DEG` 45° ; la cinématique inverse garde la pince la plus
+verticale possible et n'incline qu'au besoin. La boîte `WORKSPACE` est élargie
+(x ≤ 0,45 m, |y| ≤ 0,45 m) car elle s'applique au bout des mâchoires en mode
+joints. Portée du trajet complet vers un petit cube, calculée avec
+`vertical_path` :
+
+| Direction | Plage atteignable |
+|---|---|
+| De face | 20,0 à 41,0 cm |
+| ±45° | 18,5 à 40,0 cm |
+| 60° | 17,5 à 39,0 cm |
+
+`TOP_DOWN_MAX_RADIUS_M` (0,40 m) reste un plafond. Un cube à moins de
+~18–20 cm de la base est hors de portée par le dessus.
 
 ## Lancer le projet
 

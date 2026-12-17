@@ -116,9 +116,9 @@ def test_defaut_articulaire_et_plan_prevalide(mode_joints):
     assert (place["x"], place["y"]) == (0.28, 0.07)
 
     # La saisie seule est atteignable à cette hauteur, mais son approche
-    # sort de la portée de la pince inclinée de 35°.
-    scene.objects[0].position.x = 0.34
-    inverse(0.34, -0.06, settings.GRASP_Z_SMALL)
+    # sort de la portée de la pince inclinée au maximum autorisé.
+    scene.objects[0].position.x = 0.415
+    inverse(0.415, -0.06, settings.GRASP_Z_SMALL)
     robot = Robot()
     agent = Agent(api=robot, observer=StaticSceneObserver(scene), verifier=AlwaysSuccessVerifier())
     result = agent.process_instruction("Dépose le cube bleu sur le plateau bleu")

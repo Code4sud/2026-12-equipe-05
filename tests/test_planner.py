@@ -386,10 +386,10 @@ def test_tidy_scene_needs_no_action():
 
 
 def test_out_of_workspace_target_is_refused(monkeypatch):
-    monkeypatch.setattr("agent.planner.TOP_DOWN_MAX_RADIUS_M", 0.55)
+    monkeypatch.setattr("agent.planner.TOP_DOWN_MAX_RADIUS_M", 0.65)
     scene = Scene.model_validate(
         {
-            "objects": [cube("far", "blue", x=0.50, y=0.0)],
+            "objects": [cube("far", "blue", x=0.58, y=0.0)],
             "platforms": [tray("t_blue", "blue")],
         }
     )
