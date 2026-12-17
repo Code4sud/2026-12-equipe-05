@@ -280,21 +280,6 @@ export function creerBackend(base, ui) {
     const lignes = relireJournal ? [] : etat.journal
       .filter((ligne) => Number.isSafeInteger(ligne?.index) && ligne.index >= index && ligne.index < etat.next)
       .sort((a, b) => a.index - b.index);
-    const demande = question ? lignes.findLast((ligne) => ligne.name === "ask_clarification") : null;
-    const questionRepetee = demande && indexQuestion !== null && demande.index !== indexQuestion;
-    if (question !== questionAffichee || questionRepetee) {
-      if (question) ui.awaitClarification(question, envoyerReponse, [], { confirmerReponse: true });
-      else ui.resolveClarification();
-      questionAffichee = question;
-      delete empreintes.result;
-    }
-    indexQuestion = question ? (demande?.index ?? indexQuestion) : null;
-    actualiserActivite();
-    appliquerSiChange("result", resultat, ui.setResult);
-
-    // Les composants peuvent aussi écrire les pastilles. Le backend a le dernier mot.
-    ui.setSystem(filtrerSysteme(etat.system));
-
     if (relireMessages) {
       indexMessage = 0;
     } else if (Array.isArray(etat.messages) && Number.isSafeInteger(etat.messages_next)) {
@@ -306,6 +291,21 @@ export function creerBackend(base, ui) {
       }
       indexMessage = etat.messages_next;
     }
+
+    const demande = question ? lignes.findLast((ligne) => ligne.name === "ask_clarification") : null;
+    const questionRepetee = demande && indexQuestion !== null && demande.index !== indexQuestion;
+    if (!relireMessages && (question !== questionAffichee || questionRepetee)) {
+      if (question) ui.awaitClarification(question, envoyerReponse, [], { confirmerReponse: true });
+      else ui.resolveClarification();
+      questionAffichee = question;
+      delete empreintes.result;
+    }
+    indexQuestion = question ? (demande?.index ?? indexQuestion) : null;
+    actualiserActivite();
+    appliquerSiChange("result", resultat, ui.setResult);
+
+    // Les composants peuvent aussi écrire les pastilles. Le backend a le dernier mot.
+    ui.setSystem(filtrerSysteme(etat.system));
 
     // La réponse à l'ancien index peut omettre le début du nouveau journal.
     if (relireJournal) {

@@ -16,6 +16,7 @@ from agent.ui_server import (
 )
 from config.settings import SAFE_POSE
 from robot.robot_api import SandboxClient, SandboxError
+from verification.verifier import Check
 from vision import calibration
 
 pytestmark = pytest.mark.usefixtures("mode_pose")
@@ -232,7 +233,9 @@ def test_missions_successives_et_journal_incremental():
         assert seconde != premiere
         apres = _attendre_fin(client, seconde)
         assert apres["result"]["status"] == "success"
-        delta = _etat(client, since=avant["next"])
+        delta = _etat(client, since=avant["next"], messages_since=avant["messages_next"])
+        assert [m["text"] for m in delta["messages"]] == [m["text"] for m in avant["messages"]]
+        assert delta["messages"][0]["index"] == avant["messages_next"]
         assert delta["journal"] == apres["journal"][avant["next"]:]
         assert delta["journal"][0]["index"] == avant["next"]
         assert delta["next"] == apres["next"] > avant["next"]
@@ -258,7 +261,10 @@ def test_precision_courte_reprend_la_consigne_sur_le_meme_agent():
         assert apres["result"]["status"] == "success"
         assert apres["plan"]["actions"][0]["object_id"] == "rouge_grand"
         assert apres["journal"][:avant["next"]] == avant["journal"]
-        assert any(appel[0] == "move_gripper" for appel in fabrique.clients[0].appels)
+        assert [a[0] for a in fabrique.clients[0].appels if a[0].startswith("move_")] == [
+        "move_pose", "move_gripper", "move_pose", "move_gripper", "move_pose",
+        "move_pose", "move_pose", "move_gripper", "move_pose", "move_pose", "move_joints",
+    ]
 
 
 def test_arret_immediat_pendant_un_mouvement_et_rearmement():
@@ -288,6 +294,8 @@ def test_arret_immediat_pendant_un_mouvement_et_rearmement():
         assert fin["system"]["robot"] == "stopped"
         assert fin["result"]["status"] == "failure"
         assert "arrêt d'urgence" in fin["result"]["last_error"]
+        assert "arrêt d'urgence" in fin["messages"][-1]["text"]
+        assert len(fin["messages"]) == 4
         assert [appel[0] for appel in robot.appels] == ["move_pose"]
 
         nouvel_essai = _attendre_fin(client, _lancer(client))
@@ -367,12 +375,19 @@ def test_comprehension_precede_le_plan_et_les_mouvements():
         assert etat["result"]["status"] == "success"
         assert etat["plan"]["actions"][0]["object_id"] == "bleu"
         assert etat["fournisseur"] == "oreus"
-        assert etat["messages"] == [{
-            "index": 0, "text": "Oreus · Déposer le cube bleu sur le plateau bleu. "
-            "Le plateau bleu est demandé explicitement.",
-        }]
-        assert etat["messages_next"] == 1
-        assert _etat(client, messages_since=1)["messages"] == []
+        textes = [
+            "Je vois trois cubes et un plateau.",
+            "Oreus · Déposer le cube bleu sur le plateau bleu. Le plateau bleu est demandé explicitement.",
+            "Je me positionne au-dessus du petit cube bleu.",
+            "Je me dirige vers le plateau bleu.",
+            "Je suis au-dessus du plateau bleu. Je vais déposer le cube.",
+            "Je dégage la vue pour vérifier le résultat.",
+            "Mission réussie ! Le cube bleu est sur le plateau bleu.",
+        ]
+        assert etat["messages"] == [{"index": i, "text": t} for i, t in enumerate(textes)]
+        assert etat["messages_next"] == len(textes)
+        assert _etat(client, messages_since=3)["messages"] == etat["messages"][3:]
+        assert _etat(client, messages_since=len(textes))["messages"] == []
     noms = [ligne["name"] for ligne in etat["journal"]]
     assert noms[:3] == ["observe_scene", "appel_llm", "robot_step"]
     assert noms.count("move_robot") == 1
@@ -408,7 +423,8 @@ def test_question_du_modele_puis_reponse_en_contexte():
         etat = _attendre_fin(client, reponse.json()["id"])
         assert etat["result"]["status"] == "success"
         assert etat["fournisseur"] == "gemini"
-        assert etat["messages_next"] == 2
+        assert etat["messages_next"] == 8
+        assert all("Sur quel plateau ?" not in m["text"] for m in etat["messages"])
     assert modele.appels[1][1:] == [
         {"role": "user", "content": "Dépose le cube bleu."},
         {"role": "assistant", "content": "Sur quel plateau ?"},
@@ -613,6 +629,8 @@ def test_etapes_visibles_pendant_le_mouvement_et_plan_conserve():
             assert robot.mouvement_commence.wait(5)
             pendant = _etat(client)
             assert pendant["plan"]["actions"][0]["object_id"] == "bleu"
+            assert pendant["messages"][-1]["text"] == "Je me positionne au-dessus du petit cube bleu."
+            assert _etat(client, messages_since=pendant["messages_next"])["messages"] == []
             debut = pendant["journal"][-1]
             assert debut["name"] == "robot_step"
             assert debut["arguments"]["step"] == "approach"
@@ -750,8 +768,9 @@ def test_journal_incremental_arret_et_chargement_pendant_la_mission(tmp_path, mo
             assert robot.mouvement_commence.wait(5)
             fichier, = (tmp_path / "missions").glob("*.jsonl")
             avant = _lire_jsonl(fichier)
-            assert avant[-1]["name"] == "robot_step"
-            assert "start" not in avant[-1]["arguments"]
+            assert avant[-1]["message"] == _etat(client)["messages"][-1]
+            assert avant[-2]["name"] == "robot_step"
+            assert "start" not in avant[-2]["arguments"]
             assert not (tmp_path / "missions.jsonl").exists()
             assert client.get(f"/ui/log/{identifiant}").content == fichier.read_bytes()
             _verifier_erreur(client.post("/ui/scenario/S2", json={"seed": 4}), 409)
@@ -828,3 +847,85 @@ def test_reponse_a_une_precision_dans_un_journal_distinct(tmp_path, monkeypatch)
     assert lignes[0]["reponse"] == "le grand"
     assert lignes[0]["consigne"] == seconde["consigne"] == CONSIGNE_AMBIGUE
     assert [ligne for ligne in lignes if "name" in ligne] == apres["journal"][avant["next"]:]
+
+
+def _conversation(phrase=CONSIGNE, **options):
+    client, _ = _client(**options)
+    with client:
+        etat = _attendre_fin(client, _lancer(client, phrase))
+        return [m["text"] for m in etat["messages"]]
+
+
+def test_chat_saisie_seule():
+    textes = _conversation("Prends le cube bleu.")
+    assert len(textes) == 5
+    assert "plateau" not in " ".join(textes).lower()
+    assert textes[-1] == "Mission réussie ! Le cube bleu est dans la pince."
+
+
+@pytest.mark.parametrize("reussite,vide", [(True, True), (False, True), (False, False)])
+def test_chat_reprise_de_prise(reussite, vide):
+    raison = "la pince a atteint sa consigne de fermeture" if vide else "caméra indisponible SECRET"
+    checks = iter([Check(False, raison), Check(reussite, raison)])
+    textes = _conversation(grasp_check_factory=lambda api, obs: lambda action, scene: next(checks))
+    echec = "La pince s’est refermée à vide." if vide else "Je ne peux pas confirmer la prise."
+    assert textes[3:5] == [echec, "Je retente la saisie."]
+    assert textes.count("Je retente la saisie.") == 1
+    assert "SECRET" not in " ".join(textes)
+    if reussite:
+        assert textes[5] == "La prise a été confirmée. Je me dirige vers le plateau bleu."
+        assert textes[-1].startswith("Mission réussie")
+    else:
+        assert textes[5:] == [echec, "J’arrête la mission après cet échec."]
+
+
+def test_chat_tri():
+    scene = SCENE.model_copy(deep=True)
+    rouge = scene.platforms[0].model_copy(deep=True)
+    rouge.id, rouge.color, rouge.position.y = "rouge", "red", -0.15
+    scene.platforms.append(rouge)
+    textes = _conversation("Range tous les cubes sur les plateaux de même couleur.",
+                           observer_factory=lambda api: StaticSceneObserver(scene))
+    assert textes[0] == "Je vois trois cubes et deux plateaux."
+    assert [t[:12] for t in textes if t.startswith("Cube")] == [f"Cube {i} sur 3" for i in range(1, 4)]
+    assert sum("Mission réussie" in t for t in textes) == 1
+    assert textes[-1] == "Mission réussie ! Le tri est conforme aux consignes."
+
+
+def test_chat_balle():
+    scene = SCENE.model_copy(deep=True)
+    scene.objects[0].type = "ball"
+    textes = _conversation("Dépose la balle bleue sur le plateau bleu.",
+                           observer_factory=lambda api: StaticSceneObserver(scene))
+    assert textes[0] == "Je vois deux cubes, une balle et un plateau."
+    assert textes[2] == "Je me positionne au-dessus de la petite balle bleue."
+    assert textes[-1] == "Mission réussie ! La balle bleue est sur le plateau bleu."
+
+
+def test_chat_hors_de_portee():
+    scene = SCENE.model_copy(deep=True)
+    scene.objects[0].position.x = 0.9
+    textes = _conversation(observer_factory=lambda api: StaticSceneObserver(scene))
+    assert len(textes) == 3
+    assert "hors de portée" in textes[-1]
+
+
+def test_chat_transport_refuse(monkeypatch):
+    def mouvement(api, x, y, z, wait=True):
+        if y > 0.08:
+            raise SandboxError("SECRET")
+
+    monkeypatch.setattr(FauxClient, "move_pose", mouvement)
+    textes = _conversation()
+    assert "Le mouvement n’a pas pu aboutir." in textes
+    for interdit in ("SECRET", "Je suis au-dessus", "Je dégage", "Mission réussie"):
+        assert interdit not in " ".join(textes)
+
+
+def test_chat_depot_non_confirme():
+    from verification import SceneVerifier
+
+    textes = _conversation(verifier_factory=SceneVerifier)
+    assert "Je dégage la vue pour vérifier le résultat." in textes
+    assert not any("Mission réussie" in t for t in textes)
+    assert "pas pu confirmer" in textes[-1]

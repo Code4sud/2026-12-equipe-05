@@ -8,7 +8,7 @@ Lancement depuis la racine du dépôt avec ``python -m agent.ui_server``.
 puis les règles locales.
 
 GET /ui/state?since=n&messages_since=m lit l'état, le journal et les
-messages du modèle à partir des deux curseurs. Un chargement de scénario
+messages du chat à partir des deux curseurs. Un chargement de scénario
 recrée l'agent et réinitialise les deux flux.
 POST /ui/scenario/{id} charge une scène, POST /ui/mission et /ui/answer
 lancent une mission en arrière-plan, POST /ui/stop demande l'arrêt.
@@ -53,6 +53,7 @@ from agent.agent import Agent, AgentError, ToolLog
 from agent.journal_mission import JournalMission, JournauxMissions
 from agent.llm import FallbackModel, TextModel, comprendre, modeles_configures
 from agent.mcp_server import FileSceneObserver
+from agent.messages_mission import Commentaire, conclusion, observation
 from agent.models import Instruction, MissionResult, Plan, Scene
 from agent.nlp_parser import InstructionParseError, decrire_instruction, detect_ambiguity, parse_french
 from agent.perception import AlwaysSuccessVerifier, ResultVerifier, SceneObserver
@@ -197,6 +198,11 @@ class _AgentInterface(Agent):
         self.fournisseur: str | None = None
         self.debut_conversation = 0
         self.trace: JournalMission | None = None
+        self.commentaire: Commentaire | None = None
+
+    def _reset_mission(self) -> None:
+        super()._reset_mission()
+        self.commentaire = None
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
         self.robot.verifier_arret()
@@ -206,9 +212,12 @@ class _AgentInterface(Agent):
         entree = super()._log(name, arguments, result, error)
         if self.trace is not None:
             self.trace.outil(entree)
+        if name == "robot_step" and self.commentaire and not self.robot.arret.is_set():
+            self._publier_message(self.commentaire.etape(arguments, error))
         return entree
 
     def _publier_plan_execute(self, plan: Plan) -> None:
+        self.commentaire = Commentaire(plan, self.scene_before, self.instruction.action == "sort_objects")
         if self.trace is not None:
             self.trace.ligne("plan", tentative=self.attempts, plan=plan.model_dump(mode="json"))
 
@@ -221,6 +230,8 @@ class _AgentInterface(Agent):
 
     def _read_consigne(self, phrase: str) -> Instruction:
         scene = self._require_scene()
+        if not self.reponse and not scene.platforms:
+            self._publier_message(observation(scene, saisie=False))
         attente = self.memory.pending if self.reponse else None
         # Une précision courte sur un objectif connu passe par la mémoire.
         if attente is not None and attente.object is not None:
@@ -271,15 +282,24 @@ class _AgentInterface(Agent):
         texte = f"{origine} · {objectif}" if objectif else f"{origine} · Précision nécessaire."
         if pourquoi:
             texte += f" {pourquoi}"
-        message = {"index": len(self.messages), "text": texte}
-        self.messages.append(message)
+        # Attendre l’objectif pour omettre les plateaux lors d’une saisie seule.
+        if not self.reponse and self.scene.platforms:
+            self._publier_message(observation(self.scene, instruction.action == "pick_object"))
+        self._publier_message(texte)
         if self.trace is not None:
-            self.trace.ligne("message", message=message)
             self.trace.ligne(
                 "comprehension", fournisseur=fournisseur, objectif=instruction.model_dump(mode="json"),
                 justification=pourquoi,
             )
         return instruction
+
+    def _publier_message(self, texte: str | None) -> None:
+        if not texte:
+            return
+        message = {"index": len(self.messages), "text": texte}
+        self.messages.append(message)
+        if self.trace is not None:
+            self.trace.ligne("message", message=message)
 
 
 async def _lire_corps(requete: Request) -> dict[str, Any]:
@@ -423,7 +443,9 @@ class _Interface:
         messages = agent.messages.copy()
         # La dernière photo reste affichée pendant le mouvement.
         scene = agent.scene or agent.scene_before
-        plan, resultat = agent.executed_plan or agent.plan, agent.result
+        plan = agent.executed_plan or agent.plan
+        # Le verdict d’une tentative peut encore être annulé par un arrêt.
+        resultat = None if en_mission else agent.result
         en_mouvement = self.robot.en_mouvement
         if en_mission:
             etat_agent = "executing" if en_mouvement else "thinking"
@@ -586,6 +608,8 @@ class _Interface:
                     agent.result = MissionResult(
                         status="failure", attempts=agent.attempts, last_error=erreur, explanation=erreur
                     )
+            if agent.result is not None:
+                agent._publier_message(_MESSAGE_ARRET if interruption else conclusion(agent.result, agent.commentaire))
             if trace is not None and agent.result is not None:
                 trace.terminer(agent.result, agent.fournisseur)
             agent.trace = None

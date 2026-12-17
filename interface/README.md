@@ -23,6 +23,17 @@ chaque appel au modèle. Le chat montre le fournisseur, l'objectif compris
 et sa justification. La page se connecte au backend via `window.AGENT_API_URL`
 dans `config.local.js` (voir « Backend »).
 
+Les messages du chat suivent les étapes du plan exécuté. Si la scène contient
+des plateaux, le comptage attend la compréhension pour les omettre lors d’une
+saisie seule. La prise est contrôlée avant la levée et sa confirmation est
+annoncée au départ du transport. Seul le verdict final permet d’annoncer la
+réussite. Une scène figée ne permet pas de confirmer le résultat visuellement.
+
+Les commentaires sont indexés dans `/ui/state` et dans le journal JSONL actif.
+Le curseur `messages_since` permet de recevoir plusieurs messages dans l’ordre
+avant une éventuelle question. Ils restent hors de la mémoire du modèle.
+Le test hors ligne du client se lance avec `node --test tests/test_messages_mission.mjs`.
+
 ## Organisation des modules
 
 Les modules ES natifs nécessitent un serveur HTTP en local. Ouvrir directement la page en `file://` peut bloquer leur chargement.
