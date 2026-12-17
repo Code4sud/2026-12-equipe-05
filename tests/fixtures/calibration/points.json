@@ -1,0 +1,10 @@
+{
+  "description": "Points relevés le 2026-12-17 sur la sandbox (scène S5). Pose : /state/robot après POST /move/pose/manipulator. Pixel : bout des mâchoires dans l'image du dessus (pN_rgb.png), relevé à la main sur un agrandissement.",
+  "table_depth_m": 1.009,
+  "table_z_m": -0.02,
+  "points": [
+    {"image": "p2_rgb.png", "target": [0.22, -0.12, 0.06], "pose": [0.219, -0.115, 0.062], "tip_pixel": [804, 314]},
+    {"image": "p3_rgb.png", "target": [0.22, 0.00, 0.06], "pose": [0.223, -0.001, 0.058], "tip_pixel": [636, 298]},
+    {"image": "p4_rgb.png", "target": [0.22, 0.12, 0.06], "pose": [0.225, 0.121, 0.060], "tip_pixel": [455, 318]}
+  ]
+}
