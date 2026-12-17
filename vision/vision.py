@@ -51,9 +51,12 @@ TRAY_MIN_AREA_PX = 3000
 # caché (par le bras, en général) et le centre calculé est décalé.
 TRAY_FULL_AREA_PX = 9500
 
-# Face supérieure d'un cube : pixels à au moins 85 % de la luminosité max
-# du blob (les faces latérales sont nettement plus sombres).
-TOP_FACE_VALUE_RATIO = 0.85
+# Face supérieure d'un cube : pixels à au moins 80 % de la luminosité max
+# du blob (les faces latérales sont nettement plus sombres). À 85 %, l'ombre
+# douce d'un montant du cadre sur la face (luminosité 186 → 168 pour un max de
+# 216) en retirait une partie : 451 px au lieu de ~560, cube jugé « partiel ».
+# À 80 % : aucun partiel sur S1–S9, petits 529–669 px, grands ≥ 1089 px.
+TOP_FACE_VALUE_RATIO = 0.80
 
 # Taille : surface de la face supérieure, en pixels.
 # Mesuré sur S1 à S9 : petits 529 à 623 px, grands 1089 à 1254 px.
