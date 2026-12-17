@@ -1,13 +1,21 @@
 import { $, currentTime, escapeHtml, scrollToBottom } from "../utils.js";
+import { setClarificationEnCours } from "../demo.js";
 import { previewChoice } from "./scene.js";
 import { setResult, resetResult } from "./result.js";
 import { setSystem } from "./system.js";
 
-const scenarioSelect = $("#scenario-select");
 const chatInput = $("#chat-text");
+const boutonEnvoyer = $('#chat-form button[type="submit"]');
 const instructionPlaceholder = chatInput.placeholder;
 
 let clarification = null;
+let envoyerConsigne = () => {
+  addMessage("system", "Backend agent non branché : consigne non envoyée.");
+};
+
+export function setInstructionHandler(handler) {
+  envoyerConsigne = handler;
+}
 
 export function resetChat() {
   resolveClarification();
@@ -15,7 +23,7 @@ export function resetChat() {
 }
 
 // kind : user | agent | system
-// variant (agent seulement) : progress | question | error
+// variant : progress | question | error
 export function addMessage(kind, text, variant) {
   const item = document.createElement("li");
   item.className = `msg msg-${kind}`;
@@ -74,15 +82,14 @@ function renderChoices(options) {
   return group;
 }
 
-export function awaitClarification(question, onAnswer, options = []) {
+export function awaitClarification(question, onAnswer, options = [], { confirmerReponse = false } = {}) {
   resolveClarification();
-  scenarioSelect.disabled = true;
-  $("#demo-btn").disabled = true;
+  setClarificationEnCours(true);
   chatInput.value = "";
   chatInput.placeholder = options.length ? "Ou écrivez votre réponse…" : "Répondre à la question…";
   const choices = options.length ? renderChoices(options) : null;
   addMessage("agent", question, "question");
-  clarification = { onAnswer, choices };
+  clarification = { onAnswer, choices, confirmerReponse };
   setSystem({ agent: "waiting_user" });
   setResult({
     status: "clarification_needed",
@@ -99,8 +106,8 @@ export function resolveClarification() {
   previewChoice(null);
   chatInput.value = "";
   clarification = null;
-  scenarioSelect.disabled = false;
-  $("#demo-btn").disabled = false;
+  boutonEnvoyer.disabled = false;
+  setClarificationEnCours(false);
   chatInput.placeholder = instructionPlaceholder;
   resetResult();
   setSystem({ agent: "thinking" });
@@ -108,8 +115,9 @@ export function resolveClarification() {
 
 chatInput.addEventListener("input", clearChoice);
 
-$("#chat-form").addEventListener("submit", (event) => {
+$("#chat-form").addEventListener("submit", async (event) => {
   event.preventDefault();
+  if (boutonEnvoyer.disabled) return;
   const text = chatInput.value.trim();
   if (!text) return;
 
@@ -117,12 +125,20 @@ $("#chat-form").addEventListener("submit", (event) => {
   chatInput.value = "";
 
   if (clarification) {
-    const { onAnswer } = clarification;
+    const question = clarification;
+    if (question.confirmerReponse) {
+      boutonEnvoyer.disabled = true;
+      const reponse = await question.onAnswer(text);
+      if (!reponse && clarification === question) {
+        boutonEnvoyer.disabled = false;
+        if (!chatInput.value) chatInput.value = text;
+      }
+      return;
+    }
     resolveClarification();
-    onAnswer?.(text);
+    question.onAnswer?.(text);
     return;
   }
 
-  // TODO : envoyer la consigne au backend agent
-  addMessage("system", "Backend agent non branché : consigne non envoyée.");
+  envoyerConsigne(text);
 });

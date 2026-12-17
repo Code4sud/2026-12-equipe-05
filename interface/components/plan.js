@@ -116,7 +116,7 @@ function planStatusText() {
 
 export function setPlan(plan) {
   state.plan = plan;
-  state.progress = plan.actions.map(() => ({ status: "pending" }));
+  state.progress = plan ? plan.actions.map(() => ({ status: "pending" })) : [];
   renderPlan();
 }
 

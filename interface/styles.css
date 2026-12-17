@@ -55,6 +55,7 @@ button, input, select { font: inherit; color: inherit; }
 .topbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 14px;
   padding: 10px 20px;
   background: var(--surface);
@@ -69,16 +70,20 @@ button, input, select { font: inherit; color: inherit; }
   color: var(--accent);
 }
 .topbar-sep { width: 1px; height: 22px; background: var(--border); flex-shrink: 0; }
-.mission-title { font-weight: 650; font-size: 15px; white-space: nowrap; }
-.topbar-right { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+.mission-title { font-weight: 650; font-size: 15px; min-width: 0; overflow-wrap: anywhere; }
+.topbar-right { margin-left: auto; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.scenario { max-width: 100%; }
 
-.scenario select {
+.scenario select, .scenario-seed input {
   background: var(--surface-2);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   padding: 6px 10px;
-  max-width: 260px;
 }
+.scenario select { width: 100%; max-width: 230px; }
+.scenario-seed { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.scenario-seed input { width: 8em; min-width: 0; }
+.scenario-seed input:disabled { opacity: 0.4; }
 
 /* Pastilles d'état du système : point coloré + titre + valeur */
 .status-pills { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
@@ -204,6 +209,15 @@ button, input, select { font: inherit; color: inherit; }
 .msg-agent.msg-question .msg-bubble { border-left: 3px solid var(--warn); background: var(--warn-soft); }
 .msg-agent.msg-error .msg-bubble { border-left: 3px solid var(--err); background: var(--err-soft); }
 .msg-system { align-self: center; max-width: 100%; font-size: 12px; color: var(--text-3); }
+.msg-system.msg-error {
+  padding: 8px 10px;
+  border-left: 3px solid var(--err);
+  border-radius: var(--radius-sm);
+  background: var(--err-soft);
+  color: var(--err);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
 
 .msg-question .msg-bubble { min-width: 0; overflow-wrap: anywhere; }
 .answer-choices {
@@ -259,7 +273,9 @@ button, input, select { font: inherit; color: inherit; }
   border-radius: var(--radius-sm);
   padding: 0 12px;
 }
-.chat-input input:focus, .scenario select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+.chat-input input:focus, .scenario select:focus, .scenario-seed input:focus {
+  outline: 2px solid var(--accent); outline-offset: -1px;
+}
 
 /* ---------- Simulation & perception ---------- */
 .panel-vision .panel-head, .vision-tools { flex-wrap: wrap; }
@@ -590,11 +606,9 @@ button, input, select { font: inherit; color: inherit; }
   .panel-vision { min-height: 420px; }
   .col-left { height: clamp(540px, 80vh, 720px); }
   .col-right { grid-column: 1 / -1; grid-template-columns: 1fr 1fr; grid-template-rows: 380px; }
-
-  .topbar { flex-wrap: wrap; }
 }
 @media (max-width: 800px) {
-  .topbar-right { width: 100%; flex-wrap: wrap; gap: 8px; }
+  .topbar-right { width: 100%; }
   .scenario { width: 100%; }
   .scenario select { width: 100%; max-width: none; }
   .layout { grid-template-columns: 1fr; }

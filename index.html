@@ -7,7 +7,7 @@
   <link rel="stylesheet" href="interface/styles.css">
 </head>
 <body>
-  <!-- Barre du haut : icône, mission en cours, état du système | scénario, démo, arrêt d'urgence -->
+  <!-- Barre du haut : mission, état du système et commandes de scénario -->
   <header class="topbar">
     <span class="brand-mark" role="img" aria-label="Agentic Robotics Console" title="Agentic Robotics Console">
       <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M5 21h10v-2h-2v-3.6l4.3-4.3 1.3 1.3 1.4-1.4-4-4-1.4 1.4 1.3 1.3L11.6 14H9.4L7 9.8A2.5 2.5 0 1 0 5 10.4L7.6 15H7v4H5v2Z"/></svg>
@@ -21,6 +21,11 @@
         <span class="sr-only">Scénario</span>
         <select id="scenario-select" aria-label="Scénario"></select>
       </label>
+      <label class="scenario-seed">
+        Seed
+        <input id="scenario-seed" type="number" min="0" step="1" placeholder="aléatoire" disabled>
+      </label>
+      <button class="btn btn-ghost" id="scenario-load" type="button" disabled>Charger</button>
       <button class="btn btn-ghost" id="demo-btn" type="button">Rejouer une démo</button>
       <button class="btn btn-danger" id="estop-btn" type="button">Arrêt d'urgence</button>
     </div>
@@ -130,7 +135,7 @@
     </div>
   </main>
 
-  <!-- Facultatif, ignoré par git : définit window.SANDBOX_API_URL et window.DEPTH_PROXY_URL (voir interface/config.example.js) -->
+  <!-- Configuration locale facultative (voir interface/config.example.js) -->
   <script src="interface/config.local.js"></script>
   <script type="module" src="interface/app.js"></script>
   <script type="module" src="interface/cameras.js"></script>

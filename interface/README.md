@@ -13,6 +13,7 @@ Puis ouvrir http://127.0.0.1:8765.
 Les modules ES natifs nécessitent un serveur HTTP en local. Ouvrir directement la page en `file://` peut bloquer leur chargement.
 
 - `app.js` initialise les composants, coordonne la remise à zéro et expose `window.AgentUI`. Les scripts de caméra et de dictée sont chargés ensuite dans cet ordre par `index.html`.
+- `backend.js` lit l'état de l'agent, transmet les consignes et convertit le journal des outils. Le client est accessible dans la console avec `window.AgentBackend`.
 - `components/` regroupe la conversation, le journal, la scène, le plan, les statuts, les articulations et le résultat. Chaque composant gère son propre état.
 - `state.js` partage la scène détectée entre les composants. `utils.js` rassemble les libellés communs et les fonctions de formatage.
 - `demo.js` charge `mock.js`, gère le choix du scénario et programme les étapes de la démo.
@@ -68,7 +69,7 @@ Sur ordinateur, la conversation et le plan occupent la colonne gauche, les camé
 
 | Zone | Contenu | Données (`agent/models.py`) |
 |---|---|---|
-| Barre du haut | Icône, mission, pastilles d'état (agent, robot, vision, sandbox), scénario S1–S9, démo, arrêt d'urgence | — |
+| Barre du haut | Icône, mission, pastilles d'état (agent, robot, vision, sandbox, backend), scénario S1–S9, seed, chargement, démo, arrêt d'urgence | — |
 | Gauche haut | Conversation (consigne, réponses, demandes de précision, micro) | `Instruction.clarification_needed` |
 | Centre | Caméra du dessus avec détections, vignettes profondeur et pince, résultat de la mission en bandeau | `Scene` (pixels dans l'image du dessus, 1280×720), `MissionResult` |
 | Gauche bas | Plan d'action : phase en cours, progression, étapes | `Plan.actions[].steps` |
@@ -77,9 +78,27 @@ Sur ordinateur, la conversation et le plan occupent la colonne gauche, les camé
 
 La hauteur affichée en centimètres vaut `(z + 0,02) × 100`, avec la table comme origine. Les démos utilisent les altitudes commandées et une hauteur de repos estimée à 24 cm. Sans altitude, la jauge disparaît et la valeur affiche « — ».
 
-## Brancher le backend
+## Backend
 
-Tout passe par `window.AgentUI` (`app.js`) :
+Renseigner `window.AGENT_API_URL = "http://127.0.0.1:8791";` dans `interface/config.local.js` (ignoré par git, voir `interface/config.example.js`). Le paramètre `?agent=http://127.0.0.1:8791` est prioritaire. Sans adresse, la pastille affiche « Non branché », les démos S1, S3 et S9 restent disponibles et la conversation affiche « Backend agent non branché : consigne non envoyée. » après l'envoi d'une consigne.
+
+Choisir un scénario pré-remplit la consigne. Pour charger le scénario dans la sandbox, cliquer sur **Charger**. La seed doit être un entier positif ou nul. Laisser le champ vide pour que le serveur tire la seed, ou utiliser `?seed=4` pour pré-remplir le champ. Après le chargement, la conversation et le champ indiquent la seed renvoyée par le serveur. Le chargement est indisponible sans backend, en « Mission libre », pendant une mission ou en attente d'une réponse.
+
+| Route | Utilisation |
+|---|---|
+| `GET /ui/state?since=n` | Lit la mission, les pastilles, la scène, le plan, le résultat et les entrées de journal à partir de l'index `n`. |
+| `POST /ui/mission` | Envoie une consigne `{ "phrase": "…" }`. |
+| `POST /ui/answer` | Répond à la question de l'agent avec `{ "text": "…" }`. |
+| `POST /ui/scenario/{id}` | Charge un scénario de S1 à S9, avec `{ "seed": 4 }` ou `{}` pour une seed tirée par le serveur. |
+| `POST /ui/stop` | Demande l'arrêt d'urgence et attend `{ "stopped": true }`. |
+
+L'interface attend 500 ms entre deux lectures d'état et affiche le backend comme injoignable après trois échecs consécutifs. Au rechargement de la page, elle relit le journal depuis le début. Une nouvelle mission réelle interrompt la démo et remet à zéro les panneaux de suivi en conservant la conversation.
+
+**Arrêt d'urgence** arrête la démo, annule la demande de précision locale et demande aussi l'arrêt au backend si son adresse est configurée. La conversation indique « Arrêt confirmé par le backend. » si la sandbox confirme, ou « Arrêt NON confirmé par le backend » avec le motif de l'échec.
+
+### API de l'interface
+
+Le client met à jour les composants via `window.AgentUI` (`app.js`) :
 
 ```js
 AgentUI.addMessage("agent", "texte", "question")   // variantes : progress | question | error
@@ -90,19 +109,17 @@ AgentUI.setPlan(plan)                              // Plan
 AgentUI.setActiveAction(0, "grasp_object")
 AgentUI.completeAction(0)
 AgentUI.setSystem({ agent: "executing", robot: "moving", vision: "ready" })
-AgentUI.setConnection("sandbox", "ok")              // ok | error | unknown, déjà alimenté par cameras.js
+AgentUI.setConnection("backend", "ok")             // ok | error | unknown | off
 AgentUI.setJoints(joints, z)                       // articulations en radians, altitude optionnelle en mètres (base_link)
 AgentUI.setResult(missionResult)                   // MissionResult
 AgentUI.setCamera("top", url)                     // déjà alimenté par cameras.js
 ```
 
-Les deux points à brancher sont l’envoi de la consigne dans `components/chat.js` et l’arrêt d’urgence dans `app.js`.
-
 ### Demande de précision
 
 ```js
 AgentUI.awaitClarification("Quel cube dois-je déplacer ?", (reponse) => {
-  // Transmettre la réponse au backend quand il sera disponible.
+  // Traiter la réponse dans la démo.
 }, [
   { label: "Le cube de gauche", object_id: "cube_blue_1" },
   { label: "Le cube de droite", object_id: "cube_blue_2" },
@@ -113,13 +130,15 @@ AgentUI.awaitClarification("Quel cube dois-je déplacer ?", (reponse) => {
 
 Le tableau `options` est facultatif. Sans choix, la saisie reste libre. Chaque choix fournit un `label` à insérer dans le champ et, éventuellement, un `object_id` à surligner au survol ou au focus clavier. Les choix apparaissent au-dessus du champ de saisie, tandis que la question reste dans la conversation. La sélection seule ne déclenche aucun rappel. Les choix disparaissent à la résolution de la question.
 
-L’envoi d’une réponse non vide appelle automatiquement `AgentUI.resolveClarification()`, puis le rappel facultatif `onAnswer` une seule fois avec le texte sans espaces de début ni de fin. Un appel direct à `resolveClarification()` retire le bandeau et débloque les commandes sans lancer le rappel. Le backend devra lui aussi suspendre l’exécution jusqu’à la réponse. Le journal reste un affichage des événements reçus.
+En démo, l’envoi d’une réponse non vide appelle `AgentUI.resolveClarification()`, puis le rappel facultatif `onAnswer` avec le texte sans espaces de début ni de fin. Un appel direct à `resolveClarification()` retire le bandeau et débloque les commandes sans lancer le rappel.
+
+Avec le backend, la question s'affiche une seule fois par demande, avec une réponse libre. Après l'envoi, l'interface attend le nouvel état de la mission. En cas d'erreur d'envoi, la réponse peut être corrigée et renvoyée.
 
 ## Journal structuré
 
-Le panneau « Journal » montre, pour chaque action, la décision, chaque commande envoyée au robot avec son résultat, puis la vérification. Il ne reçoit que des événements structurés via `AgentUI.logEvent(event)`. L'interface construit elle-même le texte affiché à partir des champs (identifiants de la scène, nombres, codes), et tout est échappé : aucun texte libre venu de l'extérieur n'est affiché tel quel, et aucun LLM ne réécrit l'historique (exigence de l'issue #15).
+Le panneau « Journal » montre les observations et les appels d'outils, ainsi que les décisions, commandes et vérifications des démos. Il reçoit des événements structurés via `AgentUI.logEvent(event)`. L'interface construit le texte affiché à partir des champs (identifiants de la scène, nombres, codes) et échappe les valeurs externes (exigence de l'issue #15).
 
-Quatre types d'événements :
+Événements pris en charge :
 
 ```js
 // Décision : quel objet va où, et pourquoi.
@@ -143,6 +162,10 @@ Quatre types d'événements :
 { type: "verification", action: 0, check: "object_on_platform", object_id: "cube_blue_1",
   expected: "platform_blue", observed: "platform_blue", ok: true }
 { type: "verification", check: "cubes_sorted", expected: 3, observed: 3, ok: true }
+{ type: "verification", check: "mission_result", ok: false, error_message: "aucun verdict" }
+
+// Observation : ligne neutre, avec un libellé choisi dans l'interface.
+{ type: "observation", tool: "observe_scene" }
 ```
 
 | Champ | Rôle |
@@ -151,8 +174,10 @@ Quatre types d'événements :
 | `object_id`, `destination_id` | Identifiants de la `Scene`, affichés « cube petit bleu », « plateau bleu ». |
 | `reason`, `check` | Codes traduits par `REASON_FR` et `CHECK_FR` (`components/journal.js`) ; un code inconnu s'affiche tel quel. |
 | `step` | Étape de `PICK_AND_PLACE_STEPS`, traduite par `STEP_FR`. |
-| `tool`, `args` | `move_pose` (x, y, z en mètres), `move_joints` (degrés), `move_gripper` (`gripper` en degrés), comme dans `robot/robot_api.py`. |
+| `tool`, `args` | Pour les démos, `move_pose` (x, y, z en mètres), `move_joints` (degrés) et `move_gripper` (`gripper` en degrés). Le backend fournit `move_robot` avec ses arguments et `control_gripper` affiché comme `move_gripper(state=…)`. Les observations utilisent `observe_scene`, `detect_objects` ou `unknown`. |
 | `id`, `command_id` | Lient un résultat à sa commande. Sans `command_id`, le résultat va à la dernière commande en attente. |
 | `expected`, `observed` | Identifiant de la scène, nombre, texte ou petit objet `{ clé: valeur }`. |
 
 Rendu : une commande s'affiche en attente (point bleu), puis passe à ✓ quand son résultat arrive, ou à ✕ avec l'`error_message`. En tête du panneau, un compteur indique le nombre de commandes et d'échecs. Les trois démos (`MOCK.DEMO(ui, scenarioId, playDemo)`) utilisent `AgentUI.logEvent`. S1 émet une décision, 10 commandes avec leurs résultats (retour au repos compris) et une vérification `object_on_platform`. S3 inclut un échec MoveIt suivi d'une reprise. En S9, le rappel `playDemo` programme la même séquence que S1 pour le cube choisi après la réponse (décision `clarification`).
+
+Les entrées `ToolLog` du backend sont consommées dans l'ordre de leur index. `verify_result` devient une vérification `mission_result`. `ask_clarification` s'affiche dans la conversation. Si l'index `next` renvoyé est inférieur à l'index demandé, l'interface vide le journal et reprend la lecture à zéro.
