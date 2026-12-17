@@ -53,6 +53,7 @@ export function convertirToolLog({ index, name, arguments: args, result, error }
       return [];
     case "observe_scene":
     case "detect_objects":
+    case "repli_oreus":
       return [{ type: "observation", tool: name }];
     default:
       return [{ type: "observation", tool: "unknown" }];

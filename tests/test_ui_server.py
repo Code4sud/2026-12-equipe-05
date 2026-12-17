@@ -332,6 +332,36 @@ def test_erreur_oreus_absorbee_par_agent_declenche_le_repli():
     assert any(appel[0] == "move_gripper" for appel in fabrique.clients[0].appels)
 
 
+def test_texte_oreus_sans_outil_declenche_le_repli():
+    class ModeleMuet:
+        def next_step(self, historique, outils):
+            return "Model provider request failed"
+
+    client, fabrique = _client(model_factory=ModeleMuet)
+    with client:
+        etat = _attendre_fin(client, _lancer(client))
+    assert etat["result"]["status"] == "success"
+    repli, = [ligne for ligne in etat["journal"] if ligne["name"] == "repli_oreus"]
+    assert "Model provider request failed" in repli["error"]
+    assert any(appel[0] == "move_gripper" for appel in fabrique.clients[0].appels)
+
+
+def test_texte_oreus_apres_un_mouvement_ne_rejoue_pas_la_mission():
+    class ModeleBavard:
+        def next_step(self, historique, outils):
+            if not any(message["role"] == "tool" for message in historique):
+                return ToolCall(name="move_robot")
+            return "Je m'arrête là."
+
+    client, fabrique = _client(model_factory=ModeleBavard)
+    with client:
+        etat = _attendre_fin(client, _lancer(client))
+    assert etat["result"]["status"] == "failure"
+    assert not [ligne for ligne in etat["journal"] if ligne["name"] == "repli_oreus"]
+    depots = [appel for appel in fabrique.clients[0].appels if appel[0] == "move_gripper"]
+    assert depots and len([ligne for ligne in etat["journal"] if ligne["name"] == "move_robot"]) == 1
+
+
 def test_exception_finale_apparait_dans_etat_et_journal():
     class ObservateurEnPanne:
         def observe(self):

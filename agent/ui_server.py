@@ -42,7 +42,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from agent.agent import Agent, FallbackToolModel, ToolCall, ToolCallingModel
+from agent.agent import MOTION_TOOLS, Agent, FallbackToolModel, ToolCall, ToolCallingModel
 from agent.mcp_server import FileSceneObserver
 from agent.models import Instruction, MissionResult, Scene
 from agent.oreus import OreusError, make_model
@@ -196,12 +196,22 @@ class _ModeleLocal:
 
 
 class _ModeleSurveille:
-    """Retient les exceptions de next_step, absorbées par Agent.run_agent."""
+    """Retient les pannes du modèle, absorbées par Agent.run_agent.
+
+    Oreus peut aussi signaler une panne par un simple texte (« Model provider
+    request failed ») au lieu d'un appel d'outil. Un texte rendu sans verdict
+    et avant tout mouvement compte donc comme une panne : la mission repart en
+    déterministe. Après un mouvement, pas de repli, pour ne pas rejouer le dépôt.
+    """
 
     def __init__(self, modele: ToolCallingModel, agent: _AgentInterface):
         self.modele = modele
         self.agent = agent
+        self.debut = len(agent.journal)
         self.erreur: Exception | None = None
+
+    def _mouvement_lance(self) -> bool:
+        return any(ligne.name in MOTION_TOOLS for ligne in self.agent.journal[self.debut:])
 
     def next_step(self, history: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ToolCall | str:
         self.agent.robot.verifier_arret()
@@ -212,6 +222,8 @@ class _ModeleSurveille:
             decision = self.modele.next_step(history, tools)
             if not isinstance(decision, (str, ToolCall)):
                 raise OreusError("Décision du modèle Oreus illisible.")
+            if isinstance(decision, str) and self.agent.result is None and not self._mouvement_lance():
+                self.erreur = OreusError(f"Oreus a répondu sans appeler d'outil : {decision[:200]}")
             return decision
         except Exception as exc:
             self.erreur = exc
