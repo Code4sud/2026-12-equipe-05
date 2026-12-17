@@ -1,5 +1,5 @@
 import { state } from "../state.js";
-import { $, escapeHtml, COLOR_FR, describeObject, describePlatform } from "../utils.js";
+import { $, escapeHtml, describeObject, describePlatform } from "../utils.js";
 import { setSystem } from "./system.js";
 
 const COLORS = { red: "#ef4444", blue: "#3b82f6", yellow: "#eab308" };
@@ -9,21 +9,10 @@ const UNKNOWN_COLOR = "#8a9a93";
 // Mise à jour dès que le vrai flux caméra est chargé.
 const topImage = { width: 1280, height: 720 };
 
-let simulated = false;
-let highlightedId = null;
-
 export function resetScene() {
-  setSimulation(null);
   state.scene = null;
-  highlightedId = null;
   renderOverlay();
   renderSceneList();
-}
-
-export function stopSimulation() {
-  if (!simulated) return;
-  $(".camera-overlay .is-target")?.getAnimations().forEach((animation) => animation.pause());
-  setSimulation("Arrêt d’urgence");
 }
 
 // "0.21, 0.08" ou "non calibré"
@@ -32,43 +21,15 @@ function formatPosition(position) {
   return `${position.x.toFixed(2)}, ${position.y.toFixed(2)}`;
 }
 
-export function previewChoice(objectId) {
-  document.querySelectorAll(".det-object").forEach((box) => {
-    const object = state.scene?.objects[Number(box.dataset.objectIndex)];
-    box.classList.toggle("is-preview", Boolean(objectId) && object?.id === objectId);
-  });
-}
-
 // Un cadre de détection positionné en % de l'image du dessus.
-const simulationImage = { width: 1280, height: 720 };
-
-export function setSimulation(caption) {
-  simulated = Boolean(caption);
-  $(".panel-vision").classList.toggle("is-simulation", simulated);
-  $("#simulation-caption").textContent = caption || "";
-}
-
-export function moveHighlight(pixel, duration) {
-  const box = $(".camera-overlay .is-target");
-  if (!box) return;
-  box.style.transition = `left ${duration}ms ease-in-out, top ${duration}ms ease-in-out`;
-  box.style.left = `${(pixel.u / simulationImage.width) * 100}%`;
-  box.style.top = `${(pixel.v / simulationImage.height) * 100}%`;
-}
-
-function detectionBox(item, sizePercent, kind, index) {
+function detectionBox(item, sizePercent, kind) {
   if (!item.pixel) return "";
 
-  const image = simulated ? simulationImage : topImage;
-  const left = (item.pixel.u / image.width) * 100;
-  const top = (item.pixel.v / image.height) * 100;
+  const left = (item.pixel.u / topImage.width) * 100;
+  const top = (item.pixel.v / topImage.height) * 100;
   const color = detectionColor(item.color);
   const isPlatform = kind === "platform";
-  let label = isPlatform ? item.id.replace("platform_", "plateau ") : item.id;
-  if (simulated) label = isPlatform ? describePlatform(item.id) : `cube ${COLOR_FR[item.color]}`;
-
-  const classes = ["det", `det-${kind}`];
-  if (item.id === highlightedId) classes.push("is-target");
+  const label = isPlatform ? item.id.replace("platform_", "plateau ") : item.id;
 
   const style = [
     `left: ${left}%`,
@@ -79,7 +40,7 @@ function detectionBox(item, sizePercent, kind, index) {
   ].join("; ");
 
   return `
-    <div class="${classes.join(" ")}" data-object-index="${index}" style="${style}">
+    <div class="det det-${kind}" style="${style}">
       <span><b>${escapeHtml(label)}</b></span>
     </div>`;
 }
@@ -92,10 +53,10 @@ function renderOverlay() {
   }
 
   const platformBoxes = state.scene.platforms
-    .map((platform, index) => detectionBox(platform, 15, "platform", index));
+    .map((platform) => detectionBox(platform, 15, "platform"));
 
   const objectBoxes = state.scene.objects
-    .map((object, index) => detectionBox(object, object.size === "large" ? 7 : 5, "object", index));
+    .map((object) => detectionBox(object, object.size === "large" ? 7 : 5, "object"));
 
   overlay.innerHTML = [...platformBoxes, ...objectBoxes].join("");
 }
@@ -148,12 +109,6 @@ export function setScene(scene) {
   setSystem({ vision: scene ? "ready" : "unknown" });
 }
 
-// Met un objet en évidence sur l'image (celui que le robot manipule).
-export function highlight(id) {
-  highlightedId = id;
-  renderOverlay();
-}
-
 /* =========================================================================
    Caméras
    ========================================================================= */
@@ -191,7 +146,7 @@ export function setCamera(cam, src, { onload, onerror } = {}) {
     if (cam === "top" && sizeChanged) {
       topImage.width = width;
       topImage.height = height;
-      if (!simulated) renderOverlay();
+      renderOverlay();
     }
 
     if (onload) onload(nextFrame);

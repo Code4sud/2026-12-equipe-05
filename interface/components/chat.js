@@ -1,6 +1,5 @@
 import { $, currentTime, escapeHtml, scrollToBottom } from "../utils.js";
 import { robotOccupe, setClarificationEnCours } from "../scenarios.js";
-import { previewChoice } from "./scene.js";
 import { setResult, resetResult } from "./result.js";
 import { setSystem } from "./system.js";
 
@@ -46,50 +45,14 @@ export function addMessage(kind, text, variant) {
   scrollToBottom(log);
 }
 
-function clearChoice() {
-  clarification?.choices?.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
-}
-
-// Les choix préparent la réponse. Seul le formulaire peut l'envoyer.
-function renderChoices(options) {
-  const group = document.createElement("div");
-  group.className = "answer-choices";
-  group.setAttribute("role", "group");
-  group.setAttribute("aria-label", "Choisir une réponse");
-
-  options.forEach(({ label, object_id }, index) => {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.dataset.number = index + 1;
-    button.textContent = label;
-    button.setAttribute("aria-pressed", "false");
-    button.addEventListener("click", () => {
-      clearChoice();
-      button.setAttribute("aria-pressed", "true");
-      chatInput.value = label;
-      chatInput.focus();
-    });
-    if (object_id) {
-      button.addEventListener("mouseenter", () => previewChoice(object_id));
-      button.addEventListener("mouseleave", () => previewChoice(null));
-      button.addEventListener("focus", () => previewChoice(object_id));
-      button.addEventListener("blur", () => previewChoice(null));
-    }
-    group.append(button);
-  });
-
-  $("#chat-form").before(group);
-  return group;
-}
-
-export function awaitClarification(question, onAnswer, options = [], { confirmerReponse = false } = {}) {
+// onAnswer(texte) transmet la réponse et renvoie une valeur vraie si elle est acceptée.
+export function awaitClarification(question, onAnswer) {
   resolveClarification();
   setClarificationEnCours(true);
   chatInput.value = "";
-  chatInput.placeholder = options.length ? "Ou écrivez votre réponse…" : "Répondre à la question…";
-  const choices = options.length ? renderChoices(options) : null;
+  chatInput.placeholder = "Répondre à la question…";
   addMessage("agent", question, "question");
-  clarification = { onAnswer, choices, confirmerReponse };
+  clarification = { onAnswer };
   setSystem({ agent: "waiting_user" });
   setResult({
     status: "clarification_needed",
@@ -102,8 +65,6 @@ export function awaitClarification(question, onAnswer, options = [], { confirmer
 
 export function resolveClarification() {
   if (!clarification) return;
-  clarification.choices?.remove();
-  previewChoice(null);
   chatInput.value = "";
   clarification = null;
   boutonEnvoyer.disabled = false;
@@ -112,8 +73,6 @@ export function resolveClarification() {
   resetResult();
   setSystem({ agent: "thinking" });
 }
-
-chatInput.addEventListener("input", clearChoice);
 
 $("#chat-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -131,17 +90,12 @@ $("#chat-form").addEventListener("submit", async (event) => {
 
   if (clarification) {
     const question = clarification;
-    if (question.confirmerReponse) {
-      boutonEnvoyer.disabled = true;
-      const reponse = await question.onAnswer(text);
-      if (!reponse && clarification === question) {
-        boutonEnvoyer.disabled = false;
-        if (!chatInput.value) chatInput.value = text;
-      }
-      return;
+    boutonEnvoyer.disabled = true;
+    const reponse = await question.onAnswer(text);
+    if (!reponse && clarification === question) {
+      boutonEnvoyer.disabled = false;
+      if (!chatInput.value) chatInput.value = text;
     }
-    resolveClarification();
-    question.onAnswer?.(text);
     return;
   }
 

@@ -221,45 +221,6 @@ button, input, select { font: inherit; color: inherit; }
 }
 
 .msg-question .msg-bubble { min-width: 0; overflow-wrap: anywhere; }
-.answer-choices {
-  display: grid;
-  gap: 6px;
-  max-height: 35%;
-  overflow-y: auto;
-  padding: 12px 12px 0;
-  border-top: 1px solid var(--border);
-}
-.answer-choices + .chat-input { border-top: 0; }
-.answer-choices button {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px;
-  text-align: left;
-  overflow-wrap: anywhere;
-  font-size: 13px;
-  font-weight: 500;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-  cursor: pointer;
-}
-.answer-choices button::before {
-  content: attr(data-number);
-  flex: 0 0 20px;
-  text-align: center;
-  background: var(--surface-2);
-  border-radius: 4px;
-  font-weight: 600;
-}
-.answer-choices button:hover { border-color: var(--accent); }
-.answer-choices button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.answer-choices button[aria-pressed="true"] { background: #e4f6ed; border-color: var(--accent); }
-.answer-choices button[aria-pressed="true"]::before {
-  content: "✓";
-  background: var(--accent);
-  color: var(--on-accent);
-}
 
 .chat-input {
   display: flex;
@@ -377,47 +338,8 @@ button, input, select { font: inherit; color: inherit; }
   border-radius: 3px 3px 3px 0;
 }
 .det span b { color: #0f1115; font-weight: 600; }
-.det.is-target { border-width: 3px; animation: target 1.4s ease-in-out infinite; }
-.det-object.is-preview { outline: 3px solid var(--accent); outline-offset: 4px; }
 .det-platform { border-style: dashed; }
 .det-platform span { top: auto; bottom: -20px; border-radius: 0 3px 3px 3px; }
-
-/* S1 et S9 : vue simulée indépendante du flux et du format de la caméra réelle. */
-.is-simulation .stage { aspect-ratio: 16 / 9; width: min(100cqw, 100cqh * 16 / 9); }
-.is-simulation .stage { display: block; }
-.is-simulation [data-cam="top"] { width: 100%; height: 100%; background: #e9eeeb; }
-.is-simulation .camera-frame { --ar: 1.77778 !important; }
-.is-simulation .vision-tools,
-.is-simulation .camera:not([data-cam="top"]),
-.is-simulation .camera button,
-.is-simulation .camera img,
-.is-simulation .camera-empty,
-.is-simulation figcaption { display: none; }
-.is-simulation .camera .camera-frame { opacity: 1; color: var(--text); }
-.is-simulation .camera-overlay[hidden] { display: block; }
-#simulation-caption {
-  position: absolute;
-  top: 12px; left: 12px;
-  padding: 7px 12px;
-  background: #19362d;
-  border-radius: var(--radius-sm);
-  color: white;
-  font-size: 14px;
-}
-#simulation-caption:empty { display: none; }
-#simulation-caption::before { content: "Simulation · "; font-weight: 700; }
-.is-simulation .det { animation: none; }
-.is-simulation .det-platform { background: #bfdbfe; border: 3px dashed #2563eb; }
-.is-simulation .det-object { background: #2563eb; border-color: #1e40af; }
-.is-simulation .det.is-target { outline: 4px solid #163b30; outline-offset: 4px; }
-.is-simulation .det span {
-  left: 50%; transform: translateX(-50%);
-  background: #fff;
-  border-radius: 4px;
-  font: 14px/1.3 var(--font);
-}
-.is-simulation .det-object span { top: -34px; }
-.is-simulation .det-platform span { bottom: -27px; }
 
 /* Résultat de la mission, en bandeau par-dessus la caméra */
 .result {
@@ -605,10 +527,6 @@ button, input, select { font: inherit; color: inherit; }
 @keyframes fadein { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
 @keyframes rise { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
 @keyframes pulse { 50% { opacity: .35; } }
-@keyframes target {
-  0%, 100% { box-shadow: 0 0 0 2px rgba(255,255,255,.7); }
-  50% { box-shadow: 0 0 0 8px rgba(255,255,255,0); }
-}
 
 /* ---------- Écrans plus étroits ---------- */
 @media (max-width: 1200px) {

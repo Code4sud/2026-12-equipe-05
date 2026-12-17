@@ -9,9 +9,7 @@ import { logEvent, resetJournal, setJournalMission } from "./components/journal.
 import { setJoints } from "./components/joints.js";
 import { setPhase, setPlan, setActiveAction, completeAction, failAction, resetPlan } from "./components/plan.js";
 import { setResult, resetResult } from "./components/result.js";
-import {
-  setScene, highlight, setSimulation, moveHighlight, setCamera, resetScene, stopSimulation,
-} from "./components/scene.js";
+import { setScene, setCamera, resetScene } from "./components/scene.js";
 import { setSystem, setConnection } from "./components/system.js";
 
 function resetPanels() {
@@ -44,9 +42,6 @@ const ui = {
   setJournalMission,
   setPhase,
   setScene,
-  highlight,
-  setSimulation,
-  moveHighlight,
   setCamera,
   setDepth,
   setPlan,
@@ -60,7 +55,6 @@ const ui = {
   setMission,
   initialiserScenario,
   setActiviteBackend,
-  reset,
   resetMission,
 };
 window.AgentUI = ui;
@@ -70,7 +64,6 @@ if (backend.base) setInstructionHandler(backend.envoyerConsigne);
 
 $("#estop-btn").addEventListener("click", () => {
   resolveClarification();
-  stopSimulation();
   setSystem({ agent: "error", robot: "stopped" });
   const message = backend.base
     ? "Arrêt d'urgence déclenché. Confirmation du backend en attente."

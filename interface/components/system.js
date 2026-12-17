@@ -9,7 +9,6 @@ const SYSTEM_BADGES = {
       idle: { label: "En attente", tone: null },
       thinking: { label: "Réflexion", tone: "info" },
       executing: { label: "Exécution", tone: "ok" },
-      verifying: { label: "Vérification", tone: "info" },
       waiting_user: { label: "Question", tone: "warn" },
       done: { label: "Terminé", tone: "ok" },
       error: { label: "Erreur", tone: "error" },
@@ -29,7 +28,6 @@ const SYSTEM_BADGES = {
     title: "Vision",
     states: {
       ready: { label: "Prête", tone: "ok" },
-      busy: { label: "Analyse", tone: "info" },
       unknown: { label: "Inconnue", tone: null },
     },
   },

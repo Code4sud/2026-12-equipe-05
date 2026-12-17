@@ -288,7 +288,7 @@ export function creerBackend(base, ui) {
     const demande = question ? lignes.findLast((ligne) => ligne.name === "ask_clarification") : null;
     const questionRepetee = demande && indexQuestion !== null && demande.index !== indexQuestion;
     if (!relireMessages && (question !== questionAffichee || questionRepetee)) {
-      if (question) ui.awaitClarification(question, envoyerReponse, [], { confirmerReponse: true });
+      if (question) ui.awaitClarification(question, envoyerReponse);
       else ui.resolveClarification();
       questionAffichee = question;
       delete empreintes.result;

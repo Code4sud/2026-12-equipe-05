@@ -1,6 +1,6 @@
 import { findObject, findPlatform } from "../state.js";
 import {
-  $, currentTime, escapeHtml, scrollToBottom, describeObject, describePlatform, actionLabel, STEP_FR,
+  $, currentTime, escapeHtml, scrollToBottom, describeObject, describePlatform, STEP_FR,
 } from "../utils.js";
 
 /* =========================================================================
@@ -10,18 +10,8 @@ import {
    de l'extérieur n'est inséré tel quel, et tout est échappé.
    ========================================================================= */
 
-// Motifs d'une décision (champ `reason` d'un événement "plan").
-const REASON_FR = {
-  instruction: "destination indiquée dans la consigne",
-  clarification: "cube choisi après précision de l’utilisateur",
-  same_color: "plateau de la même couleur",
-  retry_higher_approach: "nouvelle tentative, approche plus haute",
-};
-
 // Contrôles d'une vérification (champ `check`).
 const CHECK_FR = {
-  object_on_platform: "objet sur le plateau",
-  cubes_sorted: "cubes rangés",
   mission_result: "résultat de la mission",
 };
 
@@ -64,10 +54,6 @@ function codeLabel(labels, code) {
   return labels[code] || code;
 }
 
-function actionNumber(event) {
-  return Number.isInteger(event.action) ? ` · action ${event.action + 1}` : "";
-}
-
 // Une ligne du journal : icône, type, heure, puis le contenu.
 function logEntry(type, kind, body, status) {
   const time = currentTime();
@@ -86,17 +72,6 @@ function logEntry(type, kind, body, status) {
   log.append(item);
   scrollToBottom(log);
   return item;
-}
-
-// { type: "plan", action, object_id, destination_id, reason, attempt }
-function logPlan(event) {
-  let body = escapeHtml(actionLabel(event.object_id, event.destination_id));
-  const notes = [];
-  if (event.reason) notes.push(codeLabel(REASON_FR, event.reason));
-  if (event.attempt > 1) notes.push(`tentative ${event.attempt}`);
-  if (notes.length) body += `<small>${escapeHtml(notes.join(" · "))}</small>`;
-
-  logEntry("plan", `Décision${actionNumber(event)}`, body);
 }
 
 // { type: "command", id, action, step, tool, args }
@@ -136,11 +111,9 @@ function logCommandResult(event) {
   renderJournalMeta();
 }
 
-// { type: "verification", action, object_id, check, expected, observed, ok }
+// { type: "verification", check, expected, observed, ok, error_message }
 function logVerification(event) {
-  const subject = event.object_id
-    ? describeObject(event.object_id)
-    : codeLabel(CHECK_FR, event.check || "contrôle");
+  const subject = codeLabel(CHECK_FR, event.check || "contrôle");
   const verdict = event.ok ? "ok" : "ko";
   let body = escapeHtml(subject);
   if (event.expected !== undefined || event.observed !== undefined) {
@@ -153,7 +126,7 @@ function logVerification(event) {
   body += `<span class="log-result">${verdict}</span>`;
   if (event.error_message) body += `<small>${escapeHtml(event.error_message)}</small>`;
 
-  logEntry("verification", `Vérification${actionNumber(event)}`, body, event.ok ? "ok" : "error");
+  logEntry("verification", "Vérification", body, event.ok ? "ok" : "error");
 }
 
 function logObservation(event) {
@@ -169,7 +142,6 @@ function logObservation(event) {
 }
 
 const EVENT_RENDERERS = {
-  plan: logPlan,
   command: logCommand,
   command_result: logCommandResult,
   verification: logVerification,
