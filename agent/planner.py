@@ -35,6 +35,7 @@ from agent.models import (
 )
 from config.settings import (
     APPROACH_Z,
+    DROP_SPACING,
     GRASP_Z_LARGE,
     GRASP_Z_SMALL,
     LEFT_IS_POSITIVE_Y,
@@ -55,6 +56,9 @@ PICK_ONLY_STEPS: tuple[PlanStep, ...] = (
 )
 
 _CONTROLLER_STEPS_PER_ACTION = 2
+
+# Décalages des dépôts autour du centre d'un plateau, en multiples de DROP_SPACING.
+_DROP_SLOTS = ((0, 0), (0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1))
 
 
 class PlanningError(ValueError):
@@ -302,15 +306,40 @@ def _sort_moves(
 
 
 def _plan_from_moves(moves: list[_Move], scene: Scene, skip_placed: bool) -> Plan:
-    actions = []
+    todo = []
     for move in moves:
         assert move.tray is not None
         if skip_placed and _is_on(move.obj, move.tray):
             continue
-        actions.append(_move_action(move.obj, move.tray))
-    if not actions:
+        todo.append(move)
+    if not todo:
         raise PlanningError("la scène est déjà rangée, aucune action nécessaire")
+
+    moving = {move.obj.id for move in todo}
+    occupied: dict[str, list[tuple[float, float]]] = {}
+    for tray in scene.platforms:
+        occupied[tray.id] = [
+            _xy(obj)
+            for obj in scene.objects
+            if obj.id not in moving and _is_on(obj, tray)
+        ]
+
+    actions = []
+    for move in todo:
+        drop = _drop_point(move.tray, occupied[move.tray.id])
+        occupied[move.tray.id].append(drop)
+        actions.append(_move_action(move.obj, move.tray, drop))
     return Plan(actions=actions)
+
+
+def _drop_point(tray: Platform, occupied: list[tuple[float, float]]) -> tuple[float, float]:
+    """Premier emplacement libre du plateau, en partant du centre."""
+    tx, ty = _xy(tray)
+    for dx, dy in _DROP_SLOTS:
+        x, y = tx + dx * DROP_SPACING, ty + dy * DROP_SPACING
+        if all(math.hypot(x - ox, y - oy) >= DROP_SPACING * 0.9 for ox, oy in occupied):
+            return x, y
+    raise PlanningError(f"{tray.id} est plein : plus d'emplacement libre")
 
 
 def _pick_action(obj: SceneObject) -> PlanAction:
@@ -327,9 +356,9 @@ def _pick_action(obj: SceneObject) -> PlanAction:
     )
 
 
-def _move_action(obj: SceneObject, tray: Platform) -> PlanAction:
+def _move_action(obj: SceneObject, tray: Platform, drop: tuple[float, float]) -> PlanAction:
     pick = _pick_action(obj)
-    tx, ty = _xy(tray)
+    tx, ty = drop
     sx, sy, sz = SAFE_POSE
     return PlanAction(
         object_id=obj.id,
@@ -355,10 +384,10 @@ def _grasp_z(obj: SceneObject) -> float:
     return GRASP_Z_LARGE if obj.size == "large" else GRASP_Z_SMALL
 
 
-def _require_position(obj: SceneObject) -> SceneObject:
-    if obj.position is None:
-        raise PlanningError(f"{obj.id} n'a pas de position : calibration manquante")
-    return obj
+def _require_position(item: SceneObject | Platform) -> SceneObject | Platform:
+    if item.position is None:
+        raise PlanningError(f"{item.id} n'a pas de position : calibration manquante")
+    return item
 
 
 def _xy(item: SceneObject | Platform) -> tuple[float, float]:
@@ -374,9 +403,7 @@ def _lateral(item: SceneObject | Platform) -> float:
 
 
 def _left_to_right(items: list) -> list:
-    if any(item.position is None for item in items):
-        return items
-    return sorted(items, key=_lateral, reverse=True)
+    return sorted((_require_position(item) for item in items), key=_lateral, reverse=True)
 
 
 def _distance(a: SceneObject, b: SceneObject) -> float:

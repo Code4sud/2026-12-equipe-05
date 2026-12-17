@@ -35,8 +35,10 @@ Un champ inconnu est refusé : un JSON du LLM qui invente des coordonnées écho
 - `select_object` filtre par type, couleur et taille, puis applique la relation spatiale : le plus proche, le plus à gauche ou à droite, le dernier, ou le n-ième à gauche ou à droite d'un objet.
 - `select_platform` choisit le plateau par couleur, par la couleur de l'objet, ou par côté.
 - Pour un rangement, les exceptions sont traitées d'abord et retirées de la règle générale. Un cube déjà sur le bon plateau est sauté.
+- Plusieurs cubes sur un même plateau sont posés à des emplacements distincts, espacés de `DROP_SPACING` et libres de tout cube déjà présent.
+- Un objet ou un plateau sans position bloque le plan : sans calibration, gauche et droite n'ont pas de sens.
 - `validate_plan` refuse un objet absent, un objet déplacé deux fois ou un point de passage hors du volume de travail.
-- `to_controller_steps` produit les étapes `pick` et `place` de `robot_controller.execute_plan`.
+- `to_controller_steps` produit les étapes `pick` et `place` de `robot_controller.execute_plan`. Le contrôleur repasse exactement par les points du plan, car il lit les mêmes altitudes dans la configuration ; un test le vérifie.
 
 Gauche et droite suivent le repère ROS : +y est à gauche du robot. Si la caméra ou le jury lisent la scène dans l'autre sens, `LEFT_IS_POSITIVE_Y=0` inverse ce sens.
 

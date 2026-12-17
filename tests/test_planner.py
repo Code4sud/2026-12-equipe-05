@@ -21,7 +21,8 @@ from agent.planner import (
     to_controller_steps,
     validate_plan,
 )
-from config.settings import GRASP_Z_LARGE, GRASP_Z_SMALL, MAX_ATTEMPTS, PLACE_Z
+from config.settings import GRASP_Z_LARGE, GRASP_Z_SMALL, MAX_ATTEMPTS, PLACE_Z, TRAY_HALF_SIZE
+from robot.robot_controller import execute_plan
 
 
 def cube(id, color, size="small", x=0.2, y=0.0):
@@ -395,6 +396,85 @@ def test_controller_steps_follow_the_plan():
         {"type": "pick", "x": 0.2, "y": 0.0, "z": GRASP_Z_SMALL, "size": "small"},
         {"type": "place", "x": 0.30, "y": 0.15, "z": PLACE_Z},
     ]
+
+
+class RecordingApi:
+    """Enregistre les cibles envoyées, sans réseau."""
+
+    def __init__(self):
+        self.poses = []
+
+    def move_pose(self, x, y, z):
+        self.poses.append((x, y, z))
+
+    def move_gripper(self, gripper):
+        pass
+
+
+def test_controller_moves_through_the_plan_waypoints():
+    plan = build_plan(
+        instruction(action="move_object", object={"color": "blue"}, destination={"color": "blue"}),
+        S1,
+    )
+    api = RecordingApi()
+    execute_plan(api, to_controller_steps(plan, S1))
+    expected = [(w.position.x, w.position.y, w.position.z) for w in plan.actions[0].waypoints]
+    assert [c for pose in api.poses for c in pose] == pytest.approx([c for pose in expected for c in pose])
+
+
+TWO_BLUES = Scene.model_validate(
+    {
+        "objects": [
+            cube("b1", "blue", y=0.10),
+            cube("b2", "blue", y=-0.10),
+        ],
+        "platforms": [tray("t_blue", "blue", x=0.30, y=0.0)],
+    }
+)
+
+
+def _drops(plan):
+    return [
+        next((w.position.x, w.position.y) for w in action.waypoints if w.label == "dépôt")
+        for action in plan.actions
+    ]
+
+
+def test_cubes_on_the_same_tray_get_distinct_drop_points():
+    plan = build_plan(
+        instruction(action="sort_objects", rules=[{"object": {"quantity": "all"}, "destination": {"same_color_as_object": True}}]),
+        TWO_BLUES,
+    )
+    first, second = _drops(plan)
+    assert first != second
+    for x, y in (first, second):
+        assert abs(x - 0.30) <= TRAY_HALF_SIZE and abs(y) <= TRAY_HALF_SIZE
+
+
+def test_drop_avoids_a_cube_already_on_the_tray():
+    scene = Scene.model_validate(
+        {
+            "objects": [cube("on_tray", "red", x=0.30, y=0.0), cube("b1", "blue", y=0.10)],
+            "platforms": [tray("t_blue", "blue", x=0.30, y=0.0)],
+        }
+    )
+    plan = build_plan(
+        instruction(action="move_object", object={"color": "blue"}, destination={"color": "blue"}),
+        scene,
+    )
+    [(x, y)] = _drops(plan)
+    assert (x, y) != (0.30, 0.0)
+
+
+def test_tray_side_without_calibration_is_refused():
+    scene = Scene.model_validate(
+        {
+            "objects": [cube("b1", "blue")],
+            "platforms": [tray("t_left", "red", y=0.15), {"id": "t_unknown", "color": "blue"}],
+        }
+    )
+    with pytest.raises(PlanningError, match="calibration"):
+        select_platform(DestinationSelector(relative_position="right"), scene)
 
 
 def test_replan_stops_after_max_attempts():
