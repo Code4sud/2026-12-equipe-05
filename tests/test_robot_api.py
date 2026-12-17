@@ -122,4 +122,56 @@ def test_load_scenario_reads_the_sandbox_reply(body, expected):
 
             return Response()
 
+        def wait_until_settled(self, timeout=None, calm=1.0):
+            return {}
+
     assert Sandbox().load_scenario("S1", 42) is expected
+
+
+def _move_data(moving, success=True):
+    return {
+        "state": "succeeded" if success else "aborted", "planning": False, "executing": False,
+        "moving": moving, "manipulator_executing": False, "gripper_executing": False,
+        "has_result": True, "success": success, "error_message": None,
+    }
+
+
+class SettlingSandbox(SandboxClient):
+    """Après le chargement, la sandbox annonce « moving » quelques lectures."""
+
+    def __init__(self, busy_reads, success=True):
+        super().__init__(poll_interval=0.001)
+        self.busy_reads = busy_reads
+        self.success = success
+        self.reads = 0
+        self.calls = []
+
+    def _request(self, method, path, **kwargs):
+        self.calls.append((method, path))
+
+        class Response:
+            def json(self):
+                return {"seed": 42}
+
+        return Response()
+
+    def get_state(self):
+        self.reads += 1
+        return {"move": {"data": _move_data(self.reads <= self.busy_reads, self.success)}}
+
+
+def test_load_scenario_waits_until_the_arm_settles():
+    api = SettlingSandbox(busy_reads=5)
+    assert api.load_scenario("S1", 42) is True
+    assert api.reads > 5  # les lectures « moving » sont passées avant le retour
+
+
+def test_settling_ignores_a_failed_or_stopped_previous_move():
+    api = SettlingSandbox(busy_reads=0, success=False)
+    assert api.wait_until_settled(calm=0.01)["move"]["data"]["success"] is False
+
+
+def test_settling_times_out_if_the_arm_never_stops():
+    api = SettlingSandbox(busy_reads=10**9)
+    with pytest.raises(TimeoutError):
+        api.wait_until_settled(timeout=0.05)

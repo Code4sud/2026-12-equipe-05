@@ -9,25 +9,42 @@ const chatInput = $("#chat-text");
 const demoButton = $("#demo-btn");
 const seedInput = $("#scenario-seed");
 const chargerButton = $("#scenario-load");
+const boutonEnvoyer = $('#chat-form button[type="submit"]');
 
 let missionEnCours = false;
 let questionBackend = false;
 let clarificationEnCours = false;
 let backendConfigure = false;
 let chargementScenario = false;
+let chargementBackend = false;
 let scenarioChoisi = false;
 
-function actualiserCommandes() {
-  scenarioSelect.disabled = clarificationEnCours || questionBackend;
-  demoButton.disabled = missionEnCours || scenarioSelect.disabled;
-  seedInput.disabled = !scenarioSelect.value;
-  chargerButton.disabled = !backendConfigure || missionEnCours || clarificationEnCours
-    || questionBackend || seedInput.disabled || chargementScenario;
+// Robot occupé : mission en cours ou scénario en chargement (ici ou ailleurs).
+// Seul l'arrêt d'urgence reste disponible. Le backend refuse de toute façon ces
+// ordres (409) ; la page évite simplement de les envoyer.
+export function robotOccupe() {
+  return missionEnCours || chargementScenario || chargementBackend;
 }
 
-export function setActiviteBackend(mission, question) {
+function actualiserCommandes() {
+  const occupe = robotOccupe();
+  scenarioSelect.disabled = occupe || clarificationEnCours || questionBackend;
+  demoButton.disabled = scenarioSelect.disabled;
+  seedInput.disabled = occupe || !scenarioSelect.value;
+  chargerButton.disabled = !backendConfigure || occupe || clarificationEnCours
+    || questionBackend || !scenarioSelect.value;
+  // aria-disabled et non disabled : le chat gère lui-même disabled pendant
+  // l'envoi d'une réponse. La saisie reste possible, seul l'envoi est bloqué.
+  boutonEnvoyer.setAttribute("aria-disabled", String(occupe));
+  boutonEnvoyer.title = chargementScenario || chargementBackend
+    ? "Chargement du scénario en cours"
+    : occupe ? "Mission en cours : attendre la fin ou appuyer sur Arrêt" : "";
+}
+
+export function setActiviteBackend(mission, question, chargement = false) {
   missionEnCours = mission;
   questionBackend = question;
+  chargementBackend = chargement;
   actualiserCommandes();
 }
 

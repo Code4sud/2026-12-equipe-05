@@ -140,6 +140,8 @@ export function creerBackend(base, ui) {
     ui.setActiviteBackend(
       envoiConsigne || missionAttendue !== null || mission?.running === true,
       Boolean(questionAffichee),
+      // Chargement lancé ailleurs (autre onglet, page rechargée) : le backend le publie.
+      mission?.loading === true,
     );
   }
 

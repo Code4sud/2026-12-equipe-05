@@ -445,6 +445,8 @@ class _Interface:
             "mission": {
                 "id": self.mission_id, "running": en_mission,
                 "scenario": self.scenario, "seed": self.seed,
+                # Chargement de scénario en cours : toute page ouverte bloque ses commandes.
+                "loading": self.chargement,
             },
             "system": {
                 "agent": etat_agent, "robot": etat_robot,
@@ -486,7 +488,9 @@ class _Interface:
                 if etat_arret_precedent is not None and not self.robot.arret.is_set():
                     self.robot.arret.set()
                     self.etat_arret = etat_arret_precedent
-                raise HTTPException(502, "La sandbox n'a pas terminé le chargement du scénario.") from exc
+                raise HTTPException(
+                    502, f"La sandbox n'a pas terminé le chargement du scénario. {str(exc) or type(exc).__name__}"
+                ) from exc
             self.agent = self._nouvel_agent()
             self.scenario, self.seed = scenario, seed
         finally:

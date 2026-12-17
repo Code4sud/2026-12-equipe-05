@@ -366,9 +366,41 @@ class SandboxClient:
         # vaut chargement réussi (une erreur arrive en HTTP >= 400). Un ancien
         # « success: false » (ou « sucess », faute côté serveur) reste un refus.
         for cle in ("success", "sucess"):
-            if cle in body:
-                return bool(body[cle])
+            if cle in body and not body[cle]:
+                return False
+        # Juste après le chargement, la sandbox déclare le bras « moving »
+        # quelques secondes (≈ 6 s constatées) : sans cette attente, la commande
+        # suivante est refusée par ensure_ready, une fois sur deux selon le moment.
+        self.wait_until_settled()
         return True
+
+    def wait_until_settled(self, timeout: Optional[float] = None, calm: float = 1.0) -> Dict[str, Any]:
+        """Attend que le bras reste au repos ``calm`` secondes de suite.
+
+        Contrairement à ``wait_until_idle``, le résultat du dernier mouvement est
+        ignoré : un mouvement arrêté ou raté avant un chargement ne doit pas
+        empêcher de repartir de zéro. TimeoutError si le délai expire.
+        """
+        delay = timeout if timeout is not None else self.idle_timeout
+        deadline = time.monotonic() + delay
+        calm_since: Optional[float] = None
+        while True:
+            state = self.get_state()
+            move = state["move"]["data"]
+            busy = any(
+                move[key]
+                for key in ("planning", "executing", "moving", "manipulator_executing", "gripper_executing")
+            )
+            now = time.monotonic()
+            if busy:
+                calm_since = None
+            elif calm_since is None:
+                calm_since = now
+            elif now - calm_since >= calm:
+                return state
+            if now >= deadline:
+                raise TimeoutError(f"robot toujours occupé après {delay} s")
+            time.sleep(self.poll_interval)
 
     # --- kinématique ------------------------------------------------------
 

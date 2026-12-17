@@ -273,6 +273,7 @@ button, input, select { font: inherit; color: inherit; }
   border-radius: var(--radius-sm);
   padding: 0 12px;
 }
+.chat-input button[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
 .chat-input input:focus, .scenario select:focus, .scenario-seed input:focus {
   outline: 2px solid var(--accent); outline-offset: -1px;
 }

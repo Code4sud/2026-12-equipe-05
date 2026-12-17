@@ -51,6 +51,9 @@ class FauxClient:
 
     def load_scenario(self, scenario, seed):
         self.appels.append(("load_scenario", scenario, seed))
+        if self.bloquer_mouvement:
+            self.mouvement_commence.set()
+            assert self.mouvement_libere.wait(5), "Le test doit libérer le chargement."
         return self.chargement_accepte
 
     def move_pose(self, x, y, z, wait=True):
@@ -131,7 +134,7 @@ def test_etat_initial_et_validation_du_curseur():
     client, fabrique = _client()
     with client:
         assert client.get("/ui/state").json() == {
-            "mission": {"id": None, "running": False, "scenario": None, "seed": None},
+            "mission": {"id": None, "running": False, "scenario": None, "seed": None, "loading": False},
             "system": {"agent": "idle", "robot": "idle", "vision": "unknown"},
             "scene": None, "plan": None, "result": None, "journal": [], "next": 0,
         }
@@ -171,7 +174,7 @@ def test_scenario_recree_agent_et_remet_journal_a_zero():
         assert apres["journal"] == []
         assert 0 == apres["next"] < avant["next"]
         assert apres["scene"] is apres["plan"] is apres["result"] is None
-        assert apres["mission"] == {"id": "m1", "running": False, "scenario": "S2", "seed": 4}
+        assert apres["mission"] == {"id": "m1", "running": False, "scenario": "S2", "seed": 4, "loading": False}
         _verifier_erreur(client.post("/ui/answer", json={"text": "le grand"}), 409)
 
 
@@ -643,3 +646,23 @@ def test_scene_figee_garde_le_verdict_provisoire(monkeypatch, tmp_path):
     monkeypatch.setenv("SCENE_FILE", str(tmp_path / "scene.json"))
     assert isinstance(_creer_verificateur(None), AlwaysSuccessVerifier)
     assert _creer_controle_prise(None, None) is None
+
+
+def test_chargement_publie_et_bloque_les_autres_ordres():
+    client, fabrique = _client()
+    robot = fabrique.clients[0]
+    robot.bloquer_mouvement = True
+    resultat = {}
+    with client:
+        fil = threading.Thread(target=lambda: resultat.update(r=client.post("/ui/scenario/S1", json={"seed": 4})))
+        fil.start()
+        try:
+            assert robot.mouvement_commence.wait(5)
+            assert _etat(client)["mission"]["loading"] is True
+            _verifier_erreur(client.post("/ui/scenario/S2"), 409)
+            _verifier_erreur(client.post("/ui/mission", json={"phrase": CONSIGNE}), 409)
+        finally:
+            robot.mouvement_libere.set()
+            fil.join(5)
+        assert resultat["r"].status_code == 200
+        assert _etat(client)["mission"]["loading"] is False

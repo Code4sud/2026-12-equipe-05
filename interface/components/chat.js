@@ -1,5 +1,5 @@
 import { $, currentTime, escapeHtml, scrollToBottom } from "../utils.js";
-import { setClarificationEnCours } from "../demo.js";
+import { robotOccupe, setClarificationEnCours } from "../demo.js";
 import { previewChoice } from "./scene.js";
 import { setResult, resetResult } from "./result.js";
 import { setSystem } from "./system.js";
@@ -120,6 +120,11 @@ $("#chat-form").addEventListener("submit", async (event) => {
   if (boutonEnvoyer.disabled) return;
   const text = chatInput.value.trim();
   if (!text) return;
+  if (robotOccupe()) {
+    // Le texte reste dans le champ : il partira une fois le robot libre.
+    addMessage("system", "Robot occupé : attendez la fin de la mission ou du chargement, ou appuyez sur Arrêt.", "error");
+    return;
+  }
 
   addMessage("user", text);
   chatInput.value = "";
