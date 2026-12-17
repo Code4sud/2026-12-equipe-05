@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Any, Callable, Protocol
 
@@ -95,7 +96,7 @@ _SYSTEM_PROMPT = """Tu pilotes un bras robotisé par outils interposés.
 Tu observes, tu choisis, tu commandes via move_robot et control_gripper, tu vérifies.
 Tu n'envoies jamais de coordonnées, d'angles, d'URL ou de requête HTTP : un plan
 validé côté serveur fait le déplacement. Si la cible est ambiguë, appelle
-ask_clarification et n'agis pas."""
+ask_clarification et n'agis pas. Après vérification, résume le résultat à l'utilisateur."""
 
 
 class AgentError(RuntimeError):
@@ -117,6 +118,7 @@ class ToolCall(BaseModel):
 
     name: str = Field(min_length=1)
     arguments: dict[str, Any] = Field(default_factory=dict)
+    content: str = ""
 
 
 class ToolLog(BaseModel):
@@ -233,6 +235,7 @@ class Agent:
         self.max_attempts = max_attempts
 
         self.journal: list[ToolLog] = []
+        self.messages: list[dict[str, Any]] = []
         self.scene: Scene | None = None
         self.instruction: Instruction | None = None
         self.plan: Plan | None = None
@@ -320,6 +323,22 @@ class Agent:
             raise ObservationError(f"observation impossible : {exc}") from exc
         return _scene_summary(self.scene)
 
+    @contextmanager
+    def _suivre_etape(self, trace, *, action=None, phase=None, derniere=False):
+        arguments = {
+            "step": trace["action"], "target": trace["detail"],
+            "action": action, "phase": phase, "last": derniere,
+        }
+        debut = self._log("robot_step", arguments)
+        resultat = {**arguments, "start": debut.index}
+        try:
+            yield
+        except Exception as exc:
+            self._log("robot_step", resultat, error=str(exc) or type(exc).__name__)
+            raise
+        else:
+            self._log("robot_step", resultat, result=trace)
+
     def _clear_view(self) -> None:
         """Sort le bras de l'image. Un échec est journalisé, puis retenté avant la photo suivante.
 
@@ -327,7 +346,7 @@ class Agent:
         ambiguë ne doit provoquer aucun mouvement.
         """
         try:
-            clear_view(self._api)
+            clear_view(self._api, observer=self._suivre_etape)
         except _CONTROLLER_ERRORS as exc:
             self._log("clear_view", {}, error=f"échec du contrôleur, vue non dégagée : {exc}")
         else:
@@ -353,7 +372,11 @@ class Agent:
         self._arm_in_view = True
         grasps: list[dict[str, Any]] = []
         if self._grasp_check is None:
-            trace = self._execute(steps)
+            actions = [
+                index for index, action in enumerate(resolved.actions)
+                for _ in range(1 if action.destination_id is None else 2)
+            ]
+            trace = self._execute(steps, actions)
         else:
             trace = self._execute_checked(resolved, scene, grasps)
         if steps[-1]["type"] == "place":  # après une saisie seule, l'objet reste dans la pince
@@ -366,23 +389,41 @@ class Agent:
     def _execute_checked(self, plan: Plan, scene: Scene, grasps: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Action par action : saisie, contrôle de la prise, puis dépôt."""
         trace: list[dict[str, Any]] = []
-        for action in plan.actions:
+        for index, action in enumerate(plan.actions):
             pick, *place = to_controller_steps(Plan(actions=[action]), scene)
-            trace += self._execute([pick])
-            check = self._grasp_check(action, scene)
-            grasps.append({"object": action.object_id, "ok": bool(check.ok), "reason": check.reason})
-            if not check.ok:
-                self._release_and_retract(pick, may_hold=getattr(check, "may_hold", True))
-                self.last_error = f"prise ratée sur {action.object_id} : {check.reason}"
-                raise AgentError(self.last_error)
+            trace += self._execute([pick], [index], controle_prise=True)
+            etape = {"action": "verify_result", "detail": action.object_id}
+            check = None
+            try:
+                with self._suivre_etape(etape, action=index, derniere=not place):
+                    check = self._grasp_check(action, scene)
+                    grasps.append({"object": action.object_id, "ok": bool(check.ok), "reason": check.reason})
+                    if not check.ok:
+                        self.last_error = f"prise ratée sur {action.object_id} : {check.reason}"
+                        raise AgentError(self.last_error)
+            except AgentError:
+                if check is not None and not check.ok:
+                    self._release_and_retract(pick, may_hold=getattr(check, "may_hold", True))
+                raise
             if place:
-                trace += self._execute(place)
+                trace += self._execute(place, [index])
         return trace
 
-    def _execute(self, steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _execute(
+        self, steps: list[dict[str, Any]], actions: list[int], *, controle_prise: bool = False,
+    ) -> list[dict[str, Any]]:
         """Étapes du contrôleur. Un échec (MoveIt ``success: false``, timeout) coupe tout."""
+        def suivre(index, trace):
+            action = actions[index]
+            phase = steps[index]["type"]
+            derniere = trace["action"] == "retract" or (
+                trace["action"] == "lift" and not controle_prise
+                and (index + 1 == len(actions) or actions[index + 1] != action)
+            )
+            return self._suivre_etape(trace, action=action, phase=phase, derniere=derniere)
+
         try:
-            return execute_plan(self._api, steps)
+            return execute_plan(self._api, steps, observer=suivre)
         except _CONTROLLER_ERRORS as exc:
             emergency_stop(self._api)
             self._clear_view()
@@ -403,7 +444,7 @@ class Agent:
             ]
         release.append({"type": "open"})
         try:
-            execute_plan(self._api, release)
+            execute_plan(self._api, release, observer=lambda _, trace: self._suivre_etape(trace))
         except _CONTROLLER_ERRORS as exc:
             emergency_stop(self._api)
             self._clear_view()
@@ -596,20 +637,27 @@ class Agent:
             assert self.result is not None
             return self.result
 
-        for _ in range(max_steps):
-            try:
-                decision = driver.next_step(history, TOOL_SCHEMAS)
-            except Exception as exc:
-                self.last_error = f"modèle illisible : {exc}"
+        for index in range(max_steps + 1):
+            verifie = self.result is not None and self.result.success
+            if index == max_steps and not verifie:
                 break
-            if isinstance(decision, str):
-                history.append({"role": "assistant", "content": decision})
+            try:
+                # Après un succès, le modèle peut conclure sans disposer d'un ordre robot.
+                decision = driver.next_step(history, [] if verifie else TOOL_SCHEMAS)
+            except Exception as exc:
+                if not verifie:
+                    self.last_error = f"modèle illisible : {exc}"
+                break
+            texte = decision if isinstance(decision, str) else decision.content
+            if texte.strip():
+                self.messages.append({"index": len(self.messages), "text": texte})
+            if isinstance(decision, str) or verifie:
                 break
             call_id = f"call-{len(history)}"
             history.append(
                 {
                     "role": "assistant",
-                    "content": "",
+                    "content": decision.content,
                     "tool_calls": [
                         {
                             "id": call_id,
@@ -632,8 +680,6 @@ class Agent:
                         "content": str(outcome),
                     }
                 )
-                if decision.name == "verify_result" and self.result is not None and self.result.success:
-                    break
             except AgentError as exc:
                 history.append(
                     {
@@ -690,8 +736,7 @@ class FallbackToolModel:
         for name in self.SCRIPT:
             if name not in called:
                 return ToolCall(name=name)
-        status = self._agent.result.status if self._agent.result else "sans verdict"
-        return f"Mission terminée : {status}."
+        return ""
 
 
 # --- aide -----------------------------------------------------------------------

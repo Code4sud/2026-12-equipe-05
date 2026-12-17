@@ -1,3 +1,4 @@
+import math
 import threading
 import time
 from pathlib import Path
@@ -73,6 +74,10 @@ class FauxClient:
         if self.arret_en_erreur:
             raise SandboxError("Arrêt refusé par le simulateur.")
 
+    def get_state(self):
+        self.appels.append(("get_state",))
+        return {}
+
     def get_image(self, vue):
         self.appels.append(("get_image", vue))
         return (IMAGES / f"S1_{vue.removeprefix('top_')}.png").read_bytes()
@@ -101,8 +106,8 @@ def _client(**options):
     return TestClient(create_app(api_factory=fabrique, **options)), fabrique
 
 
-def _etat(client, since=0):
-    reponse = client.get("/ui/state", params={"since": since})
+def _etat(client, since=0, messages_since=0):
+    reponse = client.get("/ui/state", params={"since": since, "messages_since": messages_since})
     assert reponse.status_code == 200, reponse.text
     return reponse.json()
 
@@ -134,9 +139,11 @@ def test_etat_initial_et_validation_du_curseur():
     client, fabrique = _client()
     with client:
         assert client.get("/ui/state").json() == {
-            "mission": {"id": None, "running": False, "scenario": None, "seed": None, "loading": False},
+            "mission": {"id": None, "running": False, "scenario": None, "seed": None,
+                        "loading": False, "journal_start": 0},
             "system": {"agent": "idle", "robot": "idle", "vision": "unknown"},
             "scene": None, "plan": None, "result": None, "journal": [], "next": 0,
+            "joints": None, "pose": None, "messages": [], "messages_next": 0,
         }
         for invalide in ("-1", "1.5", ""):
             _verifier_erreur(client.get("/ui/state", params={"since": invalide}), 400)
@@ -174,7 +181,10 @@ def test_scenario_recree_agent_et_remet_journal_a_zero():
         assert apres["journal"] == []
         assert 0 == apres["next"] < avant["next"]
         assert apres["scene"] is apres["plan"] is apres["result"] is None
-        assert apres["mission"] == {"id": "m1", "running": False, "scenario": "S2", "seed": 4, "loading": False}
+        assert apres["mission"] == {
+            "id": "m1", "running": False, "scenario": "S2", "seed": 4,
+            "loading": False, "journal_start": 0,
+        }
         _verifier_erreur(client.post("/ui/answer", json={"text": "le grand"}), 409)
 
 
@@ -265,8 +275,7 @@ def test_arret_immediat_pendant_un_mouvement_et_rearmement():
             reponse = client.post("/ui/stop")
             assert reponse.status_code == 200
             assert reponse.json() == {"stopped": True}
-            assert len(fabrique.clients) == 2
-            assert fabrique.clients[1].appels == [("stop",)]
+            assert [appel for api in fabrique.clients[1:] for appel in api.appels if appel[0] == "stop"] == [("stop",)]
             en_cours = _etat(client)
             assert en_cours["mission"]["running"]
             assert en_cours["system"]["robot"] == "stopped"
@@ -317,7 +326,7 @@ def test_arret_intercepte_le_post_apres_le_controle_de_disponibilite(monkeypatch
         finally:
             controle_libere.set()
         assert _attendre_fin(client, mission)["result"]["status"] == "failure"
-    assert requetes == [("POST", "/move/stop")]
+    assert [requete for requete in requetes if requete[0] == "POST"] == [("POST", "/move/stop")]
 
 
 def test_arret_en_erreur_renvoie_502():
@@ -326,7 +335,7 @@ def test_arret_en_erreur_renvoie_502():
     with client:
         _verifier_erreur(client.post("/ui/stop"), 502)
         assert _etat(client)["system"]["robot"] == "error"
-    assert [robot.appels for robot in fabrique.clients] == [[], [("stop",)]]
+    assert [appel for api in fabrique.clients for appel in api.appels if appel[0] != "get_state"] == [("stop",)]
 
 
 def test_erreur_oreus_absorbee_par_agent_declenche_le_repli():
@@ -666,3 +675,99 @@ def test_chargement_publie_et_bloque_les_autres_ordres():
             fil.join(5)
         assert resultat["r"].status_code == 200
         assert _etat(client)["mission"]["loading"] is False
+
+def test_etapes_visibles_pendant_le_mouvement_et_plan_conserve():
+    client, fabrique = _client()
+    robot = fabrique.clients[0]
+    robot.bloquer_mouvement = True
+    with client:
+        mission = _lancer(client)
+        try:
+            assert robot.mouvement_commence.wait(5)
+            pendant = _etat(client)
+            assert pendant["plan"]["actions"][0]["object_id"] == "bleu"
+            debut = pendant["journal"][-1]
+            assert debut["name"] == "robot_step"
+            assert debut["arguments"]["step"] == "approach"
+            assert debut["arguments"]["target"]
+            assert "start" not in debut["arguments"]
+            assert not any(ligne["name"] == "move_robot" for ligne in pendant["journal"])
+        finally:
+            robot.mouvement_libere.set()
+
+        fin = _attendre_fin(client, mission)
+        assert fin["plan"] == pendant["plan"]
+        etapes = [ligne for ligne in fin["journal"] if ligne["name"] == "robot_step"]
+        assert [ligne["arguments"]["step"] for ligne in etapes[::2]] == [
+            "approach", "open", "lower", "close", "lift", "approach", "lower", "open", "retract",
+            "retract", "clear_view",
+        ]
+        for debut, fin_etape in zip(etapes[::2], etapes[1::2]):
+            assert fin_etape["arguments"]["start"] == debut["index"]
+            assert fin_etape["result"]["action"] == debut["arguments"]["step"]
+        assert any(ligne["name"] == "move_robot" for ligne in fin["journal"])
+
+
+def test_telemetrie_en_arriere_plan_et_http_500(monkeypatch):
+    lecture_commence = threading.Event()
+    lecture_liberee = threading.Event()
+    panne = threading.Event()
+
+    def lire(api):
+        api.appels.append(("get_state",))
+        lecture_commence.set()
+        assert lecture_liberee.wait(5)
+        if panne.is_set():
+            raise SandboxError("Télémétrie indisponible.", status_code=500)
+        return {"joints": {"data": {"shoulder_pan": 30}}, "pose": {"data": {"z": 0.12}}}
+
+    monkeypatch.setattr(FauxClient, "get_state", lire)
+    client, fabrique = _client()
+    with client:
+        assert _etat(client)["joints"] is None
+        try:
+            assert lecture_commence.wait(5)
+            assert _etat(client)["pose"] is None
+            robot, telemetrie = fabrique.clients
+            assert robot.appels == []
+            assert telemetrie.appels == [("get_state",)]
+        finally:
+            lecture_liberee.set()
+
+        limite = time.monotonic() + 5
+        while (etat := _etat(client))["pose"] is None and time.monotonic() < limite:
+            time.sleep(0.005)
+        assert etat["pose"] == {"z": 0.12}
+        articulation, = etat["joints"]
+        assert articulation["name"] == "shoulder_pan"
+        assert articulation["value"] == pytest.approx(math.pi / 6)
+
+        panne.set()
+        while (etat := _etat(client))["pose"] is not None and time.monotonic() < limite:
+            time.sleep(0.005)
+        assert etat["pose"] is etat["joints"] is None
+
+
+def test_messages_du_modele_avec_appel_et_conclusion():
+    class ModeleAvecTexte(ModeleScript):
+        def next_step(self, historique, outils):
+            decision = super().next_step(historique, outils)
+            if isinstance(decision, ToolCall):
+                if decision.name == "move_robot":
+                    return ToolCall(name="move_robot", content="Je déplace le cube bleu.")
+                return decision
+            assert outils == []
+            assert any(message.get("content") == "Je déplace le cube bleu." for message in historique)
+            return "Le dépôt est vérifié."
+
+    client, _ = _client(model_factory=ModeleAvecTexte)
+    with client:
+        etat = _attendre_fin(client, _lancer(client))
+        assert etat["result"]["status"] == "success"
+        assert etat["messages"] == [
+            {"index": 0, "text": "Je déplace le cube bleu."},
+            {"index": 1, "text": "Le dépôt est vérifié."},
+        ]
+        assert etat["messages_next"] == 2
+        assert _etat(client, messages_since=1)["messages"] == etat["messages"][1:]
+        assert _etat(client, messages_since=2)["messages"] == []

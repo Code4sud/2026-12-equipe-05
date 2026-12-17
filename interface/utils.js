@@ -6,6 +6,14 @@ export const COLOR_FR = { red: "rouge", blue: "bleu", yellow: "jaune" };
 const SIZE_FR = { small: "petit", large: "grand" };
 
 export const STEP_FR = {
+  approach: "approche",
+  open: "ouverture pince",
+  lower: "descente",
+  close: "fermeture pince",
+  lift: "levée",
+  retract: "repli",
+  home: "retour au repos",
+  move_joints: "mouvement des articulations",
   approach_object: "approche",
   open_gripper: "ouverture pince",
   grasp_object: "saisie",

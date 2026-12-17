@@ -131,7 +131,7 @@ function logCommandResult(event) {
   item.dataset.status = ok ? "ok" : "error";
   const result = document.createElement("span");
   result.className = "log-result";
-  result.textContent = ok ? "success" : `échec : ${event.error_message || "sans message"}`;
+  result.textContent = ok ? "réussi" : `échec : ${event.error_message || "sans message"}`;
   item.querySelector(".log-body").append(result);
 
   if (!ok) journal.failures += 1;

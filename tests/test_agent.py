@@ -170,9 +170,9 @@ def test_s1_le_journal_horodate_chaque_appel():
     agent = make_agent()
     process_instruction("Dépose le cube bleu sur le plateau bleu", agent)
 
-    names = [entry.name for entry in agent.journal]
+    names = [entry.name for entry in agent.journal if entry.name != "robot_step"]
     assert names == ["observe_scene", "move_robot", "observe_scene", "verify_result"]
-    assert [entry.index for entry in agent.journal] == [0, 1, 2, 3]
+    assert [entry.index for entry in agent.journal] == list(range(len(agent.journal)))
     assert all(entry.at and entry.timestamp > 0 for entry in agent.journal)
     assert agent.journal[-1].result["status"] == "success"
     assert agent.motion_calls()[0].error is None
@@ -239,8 +239,15 @@ def test_echec_controleur_arret_d_urgence_puis_echec_explicite():
     assert result.attempts == MAX_ATTEMPTS
     assert "MoveIt failed" in (result.last_error or "")
     assert api.stops >= MAX_ATTEMPTS, "emergency_stop sur chaque échec"
-    refused = [entry for entry in agent.journal if entry.error]
+    refused = [entry for entry in agent.journal if entry.error and entry.name != "robot_step"]
     assert refused and all("échec du contrôleur" in (entry.error or "") for entry in refused)
+    echecs = [entry for entry in agent.journal if entry.name == "robot_step" and entry.error]
+    assert echecs
+    for etape in echecs:
+        debut = agent.journal[etape.arguments["start"]]
+        assert debut.name == "robot_step"
+        assert debut.arguments["step"] == etape.arguments["step"]
+        assert "MoveIt failed" in etape.error
 
 
 def test_une_nouvelle_tentative_est_tentee_apres_un_echec():
@@ -427,14 +434,14 @@ def test_run_agent_enchaine_les_outils_demandes():
     result = run_agent("Dépose le cube bleu sur le plateau bleu", agent, model=model)
 
     assert result.status == "success"
-    assert [entry.name for entry in agent.journal][:5] == [
+    assert [entry.name for entry in agent.journal if entry.name != "robot_step"] == [
         "observe_scene",
         "detect_objects",
         "move_robot",
         "observe_scene",
         "verify_result",
     ]
-    assert model.seen_tools == TOOL_SCHEMAS
+    assert model.seen_tools == []
 
 
 def test_run_agent_sans_modele_utilise_le_repli():
@@ -489,7 +496,10 @@ def test_oreus_declare_les_six_outils_et_renvoie_l_appel():
     session = FakeSession(
         {
             "choices": [
-                {"message": {"tool_calls": [{"function": {"name": "detect_objects", "arguments": "{}"}}]}}
+                {"message": {
+                    "content": "J’identifie les cubes.",
+                    "tool_calls": [{"function": {"name": "detect_objects", "arguments": "{}"}}],
+                }}
             ]
         }
     )
@@ -497,7 +507,7 @@ def test_oreus_declare_les_six_outils_et_renvoie_l_appel():
 
     decision = model.next_step([{"role": "user", "content": "salut"}], TOOL_SCHEMAS)
 
-    assert decision == ToolCall(name="detect_objects")
+    assert decision == ToolCall(name="detect_objects", content="J’identifie les cubes.")
     sent = session.requests[0]
     assert sent["url"] == "https://app.oreus.ai/api/v1/external/inference/chat/completions"
     assert sent["headers"]["Authorization"] == "Bearer k"

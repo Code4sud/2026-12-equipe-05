@@ -53,7 +53,7 @@ function actionStep(action, index) {
   if (progress.status === "running" && progress.step) {
     const stepName = STEP_FR[progress.step] || progress.step;
     const stepNumber = action.steps.indexOf(progress.step) + 1;
-    detail = `${stepName} · ${stepNumber}/${action.steps.length}`;
+    detail = stepNumber ? `${stepName} · ${stepNumber}/${action.steps.length}` : stepName;
   }
 
   return { label, detail, status: progress.status };
