@@ -8,8 +8,16 @@ from starlette.testclient import TestClient
 from agent.agent import ToolCall
 from agent.models import Scene
 from agent.oreus import OreusError
-from agent.perception import StaticSceneObserver
-from agent.ui_server import _GEMINI_MODELE, _GEMINI_URL, _GeminiToolModel, _creer_gemini, create_app
+from agent.perception import AlwaysSuccessVerifier, StaticSceneObserver
+from agent.ui_server import (
+    _GEMINI_MODELE,
+    _GEMINI_URL,
+    _GeminiToolModel,
+    _creer_controle_prise,
+    _creer_gemini,
+    _creer_verificateur,
+    create_app,
+)
 from config.settings import SAFE_POSE
 from robot.robot_api import SandboxClient, SandboxError
 from vision import calibration
@@ -82,6 +90,9 @@ class FabriqueClients:
 def _client(**options):
     fabrique = FabriqueClients()
     options.setdefault("observer_factory", lambda api: StaticSceneObserver(SCENE))
+    # Scène figée : la vérification visuelle de #10 conclurait toujours à l'échec.
+    options.setdefault("verifier_factory", lambda api: AlwaysSuccessVerifier("Mouvement exécuté."))
+    options.setdefault("grasp_check_factory", lambda api, observer: None)
     options.setdefault("model_factory", lambda: None)
     options.setdefault("fallback_model_factory", lambda: None)
     return TestClient(create_app(api_factory=fabrique, **options)), fabrique
@@ -611,3 +622,24 @@ def test_gemini_renvoie_la_thought_signature_au_tour_suivant():
     appel, = [m for m in session.corps[1]["messages"] if m["role"] == "assistant"][0]["tool_calls"]
     assert appel["extra_content"] == {"google": {"thought_signature": "sig-1"}}
     assert "extra_content" not in historique[1]["tool_calls"][0]
+
+
+def test_verification_de_10_branchee_par_defaut(monkeypatch):
+    # Scène figée et caméra pince muette : le cube n'a jamais quitté sa place,
+    # le contrôle de prise doit donc refuser d'enchaîner sur le dépôt.
+    monkeypatch.delenv("SCENE_FILE", raising=False)
+    client, fabrique = _client(
+        verifier_factory=_creer_verificateur, grasp_check_factory=_creer_controle_prise
+    )
+    with client:
+        etat = _attendre_fin(client, _lancer(client))
+    assert etat["result"]["status"] == "failure"
+    prises = [ligne for ligne in etat["journal"] if ligne["name"] == "move_robot"]
+    assert prises and "prise ratée" in (prises[0]["error"] or "")
+    assert ("get_image", "gripper_rgb") in fabrique.clients[0].appels
+
+
+def test_scene_figee_garde_le_verdict_provisoire(monkeypatch, tmp_path):
+    monkeypatch.setenv("SCENE_FILE", str(tmp_path / "scene.json"))
+    assert isinstance(_creer_verificateur(None), AlwaysSuccessVerifier)
+    assert _creer_controle_prise(None, None) is None

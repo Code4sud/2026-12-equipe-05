@@ -52,6 +52,7 @@ from agent.oreus import OreusError, OreusToolModel, make_model
 from agent.perception import AlwaysSuccessVerifier, ResultVerifier, SceneObserver
 from config.settings import SAFE_POSE, SCENARIO_IDS
 from robot.robot_api import SandboxClient, SandboxError
+from verification import GraspChecker, SceneVerifier
 from vision import calibration, vision
 
 _ORIGINES = ("http://127.0.0.1:8765", "http://localhost:8765", "https://code4sud.github.io")
@@ -136,9 +137,23 @@ def _creer_observateur(api: SandboxClient) -> SceneObserver:
     return FileSceneObserver(chemin) if chemin else _ObservateurCamera(api)
 
 
-def _creer_verificateur() -> ResultVerifier:
-    # DepositVerifier remplacera ce verdict provisoire après la PR #28.
-    return AlwaysSuccessVerifier("Mouvement exécuté. La vérification visuelle reste à brancher.")
+def _scene_figee() -> bool:
+    """Avec SCENE_FILE, la scène ne change jamais : la comparer à elle-même n'a pas de sens."""
+    return bool(os.environ.get("SCENE_FILE", "").strip())
+
+
+def _creer_verificateur(api: Any) -> ResultVerifier:
+    """Verdict de #10 sur une nouvelle photo, comparée à celle d'avant le mouvement."""
+    if _scene_figee():
+        return AlwaysSuccessVerifier("Mouvement exécuté. Scène figée (SCENE_FILE) : pas de vérification visuelle.")
+    return SceneVerifier(api)
+
+
+def _creer_controle_prise(api: Any, observer: SceneObserver) -> Callable[..., Any] | None:
+    """Contrôle de la prise entre la saisie et le dépôt (#10). ``None`` : pas de contrôle."""
+    if _scene_figee():
+        return None
+    return GraspChecker(api, observer)
 
 
 class _MissionInterrompue(RuntimeError):
@@ -201,12 +216,22 @@ class _RobotMission:
         self.verifier_arret()
         return self.api.stop()
 
+    def get_image(self, vue: str) -> bytes:
+        # Caméra pince lue par la vérification de #10 : aucun mouvement.
+        return self.api.get_image(vue)
+
 
 class _AgentInterface(Agent):
     """Relie la réponse HTTP à la précision gardée en mémoire par l'agent."""
 
-    def __init__(self, robot: _RobotMission, observer: SceneObserver, verifier: ResultVerifier):
-        super().__init__(api=robot, observer=observer, verifier=verifier)
+    def __init__(
+        self,
+        robot: _RobotMission,
+        observer: SceneObserver,
+        verifier: ResultVerifier,
+        grasp_check: Callable[..., Any] | None = None,
+    ):
+        super().__init__(api=robot, observer=observer, verifier=verifier, grasp_check=grasp_check)
         self.robot = robot
         self.reponse = False
 
@@ -337,13 +362,15 @@ class _Interface:
         self,
         api_factory: Callable[[], SandboxClient],
         observer_factory: Callable[[SandboxClient], SceneObserver],
-        verifier_factory: Callable[[], ResultVerifier],
+        verifier_factory: Callable[[Any], ResultVerifier],
         model_factory: Callable[[], ToolCallingModel | None],
         fallback_model_factory: Callable[[], ToolCallingModel | None] = lambda: None,
+        grasp_check_factory: Callable[[Any, SceneObserver], Callable[..., Any] | None] = lambda api, obs: None,
     ):
         self.api_factory = api_factory
         self.observer_factory = observer_factory
         self.verifier_factory = verifier_factory
+        self.grasp_check_factory = grasp_check_factory
         self.model_factory = model_factory
         self.fallback_model_factory = fallback_model_factory
         self.robot = _RobotMission(api_factory)
@@ -361,8 +388,14 @@ class _Interface:
         self.api_images: SandboxClient | None = None
 
     def _nouvel_agent(self) -> _AgentInterface:
+        # Le vérificateur et le contrôle de prise passent par _RobotMission :
+        # leurs mouvements (vue dégagée) restent soumis à l'arrêt d'urgence.
+        observateur = self.observer_factory(self.robot.api)
         return _AgentInterface(
-            self.robot, self.observer_factory(self.robot.api), self.verifier_factory()
+            self.robot,
+            observateur,
+            self.verifier_factory(self.robot),
+            self.grasp_check_factory(self.robot, observateur),
         )
 
     def _reserver_robot(self) -> None:
@@ -604,13 +637,15 @@ class _Interface:
 def create_app(
     api_factory: Callable[[], SandboxClient] = SandboxClient,
     observer_factory: Callable[[SandboxClient], SceneObserver] = _creer_observateur,
-    verifier_factory: Callable[[], ResultVerifier] = _creer_verificateur,
+    verifier_factory: Callable[[Any], ResultVerifier] = _creer_verificateur,
     model_factory: Callable[[], ToolCallingModel | None] = make_model,
     fallback_model_factory: Callable[[], ToolCallingModel | None] = _creer_gemini,
+    grasp_check_factory: Callable[[Any, SceneObserver], Callable[..., Any] | None] = _creer_controle_prise,
 ) -> Starlette:
     """Construit le serveur avec des dépendances remplaçables pour les tests."""
     interface = _Interface(
-        api_factory, observer_factory, verifier_factory, model_factory, fallback_model_factory
+        api_factory, observer_factory, verifier_factory, model_factory,
+        fallback_model_factory, grasp_check_factory,
     )
     origine_env = os.environ.get("UI_ALLOWED_ORIGINS")
     origines = (
