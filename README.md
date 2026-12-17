@@ -38,7 +38,7 @@ Un champ inconnu est refusé : un JSON du LLM qui invente des coordonnées écho
 - Plusieurs cubes sur un même plateau sont posés à des emplacements distincts, espacés de `DROP_SPACING` et libres de tout cube déjà présent.
 - Un objet ou un plateau sans position bloque le plan : sans calibration, gauche et droite n'ont pas de sens.
 - `validate_plan` refuse un objet absent, un objet déplacé deux fois ou un point de passage hors du volume de travail.
-- Le plan vise avec le bout des mâchoires. `to_controller_steps` produit les étapes `pick` et `place` de `robot_controller.execute_plan` et recule chaque cible de `TIP_OFFSET_M` (10,8 cm, lu dans `config/calibration.json`) vers la base, car le bras pilote un point en arrière de ce bout. `validate_plan` contrôle le volume de travail pour les deux points. Conséquence : un objet à moins d'environ 16 cm devant la base est refusé.
+- Le plan vise avec le bout des mâchoires. `to_controller_steps` produit les étapes `pick` et `place` de `robot_controller.execute_plan` et recule chaque cible de `TIP_OFFSET_M` (10,8 cm, lu dans `config/calibration.json`) vers la base, car le bras pilote un point en arrière de ce bout. `validate_plan` contrôle le volume de travail pour le point piloté seulement. Conséquence : un objet devant la base est accepté entre environ 16 et 46 cm.
 - Un objet ou un plateau `partial` (en partie caché) n'est jamais visé : son centre est faux. Le plan est refusé jusqu'à une nouvelle observation.
 - Un cube est « posé sur un plateau » si la vision a rempli `on_tray`. Sinon, la distance au centre décide (`TRAY_HALF_SIZE`, 5,3 cm).
 
@@ -66,7 +66,31 @@ Sans ces réglages, `make_model()` renvoie `None` et l'agent retombe sur `parse_
 
 ### En attente des modules voisins
 
-La vision (#4) est là (`vision/vision.py`, section suivante), mais pas encore branchée sur l'agent : il manque un `SceneObserver` qui lit les caméras de la sandbox et appelle `observe()`. Le vérificateur (#10) reste à écrire. `agent/perception.py` pose les deux protocoles, `SceneObserver.observe()` et `ResultVerifier.verify()` : l'agent reçoit l'objet par argument. `StaticSceneObserver` et `AlwaysSuccessVerifier` servent aux tests et à la démo sans bras.
+`CameraSceneObserver` lit les caméras de la sandbox et appelle `observe()`. Le serveur MCP l'utilise : `observe_scene` renvoie donc la scène réelle, et `verify_result` passe par `SceneVerifier`. `SCENE_FILE` remplace les caméras pour un essai sans bras : le serveur garde alors `AlwaysSuccessVerifier`, car une vraie vérification sur une scène figée conclurait toujours à l'échec. `StaticSceneObserver` et `AlwaysSuccessVerifier` servent aux tests.
+
+## Vérification du résultat (#10)
+
+Envoyer les commandes ne suffit pas : `verification/verifier.py` relit la scène et la confronte à la consigne.
+
+- **Saisie** (`verify_grasp`) : la caméra pince voit un objet de la bonne couleur, ou, vue du dessus, l'objet est vu au moins 3 cm plus haut qu'au départ (il suit la pince). Un objet d'une autre couleur dans la pince, un cube resté à sa place ou poussé à côté (toujours à hauteur de table) sont des échecs. Un cube qui n'est plus sur la table ne compte comme saisi que si le bras est sorti de l'image : sinon le bras peut le cacher. Un voisin identique déjà présent au même endroit n'est jamais pris pour la cible.
+- **Dépôt** (`verify_placement`) : le centre du cube est dans le plateau visé (`on_tray` de la vision, sinon `TRAY_HALF_SIZE`), son dessus est sous `PLACED_TOP_Z_MAX` (sinon il est encore tenu), ni lui ni le plateau ne sont en partie cachés, et le cube choisi a bien quitté sa place (pas un cube identique à côté). Les ids de la vision changent d'une image à l'autre : l'objet est retrouvé par type, couleur et taille, le plateau par couleur et position.
+- **Mission** (`verify_mission`) : saisie pour `pick_object`, dépôt de chaque action pour `move_object`. Pour un tri, les règles et les exceptions sont résolues sur la scène de départ (`planner.sort_assignments`), puis chaque cube du plan est retrouvé sur son plateau et chaque cube déjà rangé y est encore : un cube tombé, caché ou resté dans la pince fait échouer le tri.
+- **Compte-rendu** (`build_report`) : phrase écrite à partir des faits seulement. Exemple : « Vu : 3 objets (…) et 1 plateau (bleu). Choisi : petit cube bleu (cube_blue_1), saisi en (0.200, 0.000) m, vers le plateau bleu (platform_blue_1), dépôt visé en (0.300, 0.150) m. Seconde observation : petit cube bleu absent du plateau bleu : le plus proche est à 10.0 cm de son centre. Résultat : échec. »
+
+Branchement dans l'agent :
+
+```python
+from verification import GraspChecker, SceneVerifier
+
+agent = Agent(
+    api=api,
+    observer=observer,
+    verifier=SceneVerifier(api),                 # caméra pince pour une simple saisie
+    grasp_check=GraspChecker(api, observer),     # contrôle entre saisie et dépôt
+)
+```
+
+L'agent passe au vérificateur la scène et le plan de la tentative (`before=`, `plan=`). Avec `grasp_check`, il exécute action par action : saisie, contrôle de la prise, dépôt. `GraspChecker` lit la caméra pince ; si elle ne confirme pas, il sort le bras de l'image puis relit la vue du dessus. Une prise ratée redescend à la hauteur de saisie avant d'ouvrir la pince (sauf si la caméra pince l'a vue vide), sort le bras de l'image, puis la boucle observe à nouveau et replanifie. Un mouvement `success: false` déclenche `emergency_stop` puis le même chemin. Au plus `MAX_ATTEMPTS` tentatives, puis un échec explicite avec `last_error`. Sans `grasp_check`, saisie et dépôt s'enchaînent comme avant.
 
 ## Vision et calibration
 
@@ -93,7 +117,7 @@ Les identifiants (`cube_blue_1`, `platform_red_1`…) sont numérotés de gauche
 
 Des cubes collés de même couleur sont séparés : la profondeur distingue petits et grands, puis la surface donne leur nombre. Vérifié sur des images synthétiques, avec un écart de 0 à 5 mm. Sans image de profondeur, un petit cube collé à un grand n'est pas reconnu.
 
-**Dégager le bras avant d'observer** : il cache des cubes et des bords de plateau. Ce qui reste visible est marqué `partial`.
+**Dégager le bras avant d'observer** : il cache des cubes et des bords de plateau. Ce qui reste visible est marqué `partial`. L'agent le fait après chaque dépôt et chaque échec de mouvement (`clear_view` : `SAFE_POSE`, puis base tournée de `OBSERVE_PAN_DEG`), jamais avant la première photo, car S9 interdit tout mouvement avant la réponse. Cette pose n'a pas encore été confirmée sur la sandbox.
 
 `object_in_gripper()` confirme la prise avec la caméra pince, dans la seule zone des mâchoires. À appeler après la remontée : pince basse, un cube resté juste sous l'ouverture peut encore tromper le test. Seuil provisoire, pas encore vérifié sur une vraie saisie.
 
@@ -119,6 +143,13 @@ Chaîne de calibration : `pixel (u, v) → profondeur → point caméra → base
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 pytest
+```
+
+S1 et S2, VPN connecté, sur deux seeds. Le verdict vient d'une nouvelle image :
+
+```bash
+python scripts/run_level1.py S1 --seed 1 --seed 2
+python scripts/run_level1.py S2 --seed 1 --seed 2
 ```
 
 ## Publier sur le site du hackathon

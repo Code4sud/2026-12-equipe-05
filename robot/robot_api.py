@@ -20,6 +20,11 @@ import requests
 from config.settings import (
     BASE_URL,
     GRIPPER_LIMIT,
+    GRIPPER_MIN_TRAVEL,
+    GRIPPER_START_TIMEOUT,
+    GRIPPER_STEADY_DEG,
+    GRIPPER_STEADY_READS,
+    GRIPPER_TOLERANCE,
     HTTP_TIMEOUT,
     IDLE_TIMEOUT,
     JOINT_LIMITS,
@@ -39,7 +44,14 @@ _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 
 
 class SandboxError(RuntimeError):
-    """Erreur de communication ou de réponse de la sandbox."""
+    """Erreur de communication ou de réponse de la sandbox.
+
+    ``status_code`` porte le code HTTP quand la sandbox a répondu, sinon None.
+    """
+
+    def __init__(self, message: str, status_code: Optional[int] = None):
+        self.status_code = status_code
+        super().__init__(message)
 
 
 class NotReadyError(SandboxError):
@@ -103,7 +115,8 @@ class SandboxClient:
             raise SandboxError(f"sandbox injoignable ({self.base_url}{path}) : {exc}") from exc
         if response.status_code >= 400:
             raise SandboxError(
-                f"{method} {path} -> HTTP {response.status_code} : {response.text[:300]}"
+                f"{method} {path} -> HTTP {response.status_code} : {response.text[:300]}",
+                status_code=response.status_code,
             )
         return response
 
@@ -206,7 +219,11 @@ class SandboxClient:
     # --- mouvements -------------------------------------------------------
 
     def move_pose(self, x: float, y: float, z: float, wait: bool = True) -> Dict[str, Any]:
-        """Déplace la pointe en (x, y, z) mètres, repère base_link. O. zéros de la table : -0.02."""
+        """Déplace le point piloté de la pince en (x, y, z) mètres, repère base_link.
+
+        Ce point est ~11 cm en arrière du bout des mâchoires (TIP_OFFSET_M,
+        compensé par le planificateur). Table : z = -0.02.
+        """
         for name, value in (("x", x), ("y", y), ("z", z)):
             low, high = POSE_LIMITS[name]
             if not low <= value <= high:
@@ -253,10 +270,73 @@ class SandboxClient:
         if not low <= gripper <= high:
             raise ValueError(f"gripper={gripper} degrés hors limites [{low}, {high}]")
         self.ensure_ready()
-        body = self._request("POST", "/move/gripper", json={"gripper": gripper}).json()
-        if wait:
-            self.wait_until_idle()
-        return body
+        start = self.gripper_angle()
+        try:
+            body = self._request("POST", "/move/gripper", json={"gripper": gripper}).json()
+        except SandboxError as exc:
+            # La sandbox exécute la commande puis répond 500 (constaté le
+            # 2026-12-17, confirmé par iQANTO) : on juge sur l'angle réel.
+            if exc.status_code != 500:
+                raise
+            body = {"success": None, "http_status": 500}
+        if not wait:
+            return body
+        closing = gripper < start
+        angle = self._wait_gripper(gripper, start)
+        if abs(angle - gripper) <= GRIPPER_TOLERANCE:
+            # Cible atteinte : l'API finit la convergence avant de repasser au
+            # repos, et refuserait la commande suivante d'ici là.
+            try:
+                self.wait_until_idle()
+            except MotionFailedError:
+                pass  # l'angle fait foi (ex. « Action canceled » d'une commande précédente)
+            return {**body, "gripper": angle}
+        if closing and angle <= start - GRIPPER_MIN_TRAVEL:
+            # Pince bloquée avant la cible : un objet est entre les mâchoires.
+            # Elle peut rester « en cours » tant qu'elle serre : attente courte.
+            try:
+                self.wait_until_idle(timeout=GRIPPER_START_TIMEOUT)
+            except (MotionFailedError, TimeoutError):
+                pass
+            return {**body, "gripper": angle, "blocked": True}
+        raise MotionFailedError(
+            status="gripper_mismatch",
+            error_message=f"pince à {angle:.1f} degrés au lieu de {gripper:.1f}",
+        )
+
+    def _wait_gripper(self, target: float, start: float) -> float:
+        """Suit l'angle de la pince jusqu'à la cible, ou jusqu'à ce qu'il se fige.
+
+        Les indicateurs de mouvement de /state/robot passent à « occupé » avec
+        retard et la pince met plusieurs secondes : on juge donc sur l'angle.
+        Il se fige soit sur la cible, soit sur un objet tenu entre les mâchoires.
+        Sans aucun mouvement après GRIPPER_START_TIMEOUT, on rend l'angle tel quel.
+        """
+        began = time.monotonic()
+        deadline = began + self.idle_timeout
+        previous: Optional[float] = None
+        steady = 0
+        while True:
+            angle = self.gripper_angle()
+            if abs(angle - target) <= GRIPPER_TOLERANCE:
+                return angle
+            moved = abs(angle - start) > GRIPPER_STEADY_DEG
+            if previous is not None and abs(angle - previous) <= GRIPPER_STEADY_DEG:
+                steady += 1
+            else:
+                steady = 0
+            if moved and steady >= GRIPPER_STEADY_READS:
+                return angle
+            if not moved and time.monotonic() - began >= GRIPPER_START_TIMEOUT:
+                return angle
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"pince toujours en mouvement après {self.idle_timeout} s")
+            previous = angle
+            time.sleep(self.poll_interval)
+
+    def gripper_angle(self) -> float:
+        """Angle réel de la pince, en degrés."""
+        return float(self.get_state()["joints"]["data"]["gripper"])
 
     def stop(self) -> None:
         """Arrête le mouvement en cours (annulation MoveIt)."""

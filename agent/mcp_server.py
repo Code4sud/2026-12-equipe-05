@@ -25,8 +25,9 @@ from mcp.server.transport_security import TransportSecuritySettings
 
 from agent.agent import Agent, AgentError
 from agent.models import Scene
-from agent.perception import AlwaysSuccessVerifier
+from agent.perception import AlwaysSuccessVerifier, CameraSceneObserver
 from robot.robot_api import SandboxClient
+from verification import SceneVerifier
 
 _PATH = "/mcp"
 
@@ -42,7 +43,7 @@ class _Token(TokenVerifier):
 
 
 class FileSceneObserver:
-    """Scène lue dans un fichier JSON. Sert tant que la vision (#4) n'est pas branchée."""
+    """Scène lue dans un fichier JSON. Réservé aux essais sans caméra."""
 
     def __init__(self, path: str):
         self._path = Path(path)
@@ -51,26 +52,20 @@ class FileSceneObserver:
         return Scene.model_validate_json(self._path.read_text(encoding="utf-8"))
 
 
-class UnavailableSceneObserver:
-    """La vision n'est pas encore disponible : l'outil le dit au lieu d'inventer une scène."""
-
-    def observe(self) -> Scene:
-        raise RuntimeError(
-            "La vision n'est pas branchée. Donne un fichier SCENE_FILE, ou attends l'issue #4."
-        )
-
-
 def build_agent() -> Agent:
-    """Agent branché sur la sandbox. ``SCENE_FILE`` remplace la vision le temps des essais."""
+    """Agent branché sur la sandbox. ``SCENE_FILE`` remplace les caméras pour un essai sans bras."""
+    api = SandboxClient()
     scene_file = os.environ.get("SCENE_FILE", "").strip()
-    observer = FileSceneObserver(scene_file) if scene_file else UnavailableSceneObserver()
-    return Agent(
-        api=SandboxClient(),
-        observer=observer,
-        verifier=AlwaysSuccessVerifier(
-            "Mouvement exécuté. La vérification visuelle automatique n'est pas encore branchée."
-        ),
-    )
+    if scene_file:
+        # Scène figée : une vraie vérification conclurait toujours à l'échec.
+        return Agent(
+            api=api,
+            observer=FileSceneObserver(scene_file),
+            verifier=AlwaysSuccessVerifier(
+                "Mouvement exécuté. Scène lue dans un fichier : pas de vérification visuelle."
+            ),
+        )
+    return Agent(api=api, observer=CameraSceneObserver(api), verifier=SceneVerifier(api))
 
 
 def create_server(agent: Agent, token: str) -> MCPServer:
@@ -146,7 +141,10 @@ class _Bridge:
         """Enregistre la consigne avant le mouvement. Une question en attente bloque le bras."""
         with self._lock:
             if phrase.strip():
-                instruction = self._agent._read_consigne(phrase)  # noqa: SLF001
+                try:
+                    instruction = self._agent._read_consigne(phrase)  # noqa: SLF001
+                except AgentError as exc:
+                    raise RuntimeError(str(exc)) from exc
                 if instruction.clarification_needed:
                     result = self._agent.call_tool(
                         "ask_clarification",

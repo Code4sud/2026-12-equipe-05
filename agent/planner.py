@@ -177,9 +177,9 @@ def validate_plan(plan: Plan, scene: Scene) -> Plan:
         for waypoint in action.waypoints:
             p = waypoint.position
             try:
-                check_workspace(p.x, p.y, p.z)
-                if waypoint.label != "repli":  # déjà un point piloté
-                    check_workspace(*_driven_point(p.x, p.y), p.z)
+                # Le volume borne le point piloté ; le bout des mâchoires va plus loin.
+                x, y = (p.x, p.y) if waypoint.label == "repli" else _driven_point(p.x, p.y)
+                check_workspace(x, y, p.z)
             except SafetyError as exc:
                 raise PlanningError(f"{action.object_id}, {waypoint.label} : {exc}") from exc
 
@@ -198,6 +198,27 @@ def replan(instruction: Instruction, scene: Scene, attempt: int) -> Plan:
     if attempt >= MAX_ATTEMPTS:
         raise PlanningError(f"abandon après {attempt} tentatives")
     return build_plan(instruction, scene)
+
+
+def sort_assignments(instruction: Instruction, scene: Scene) -> list[tuple[SceneObject, Platform]]:
+    """Plateau que les règles d'un tri donnent à chaque objet concerné de ``scene``.
+
+    Les exceptions (« sauf le plus à droite ») se résolvent sur cette scène :
+    le vérificateur (#10) l'appelle sur la scène de départ, pas sur la scène
+    finale où les cubes ont bougé.
+    """
+    if instruction.action != "sort_objects":
+        raise PlanningError("sort_assignments ne s'applique qu'à un tri")
+    moves = _sort_moves(instruction.rules, instruction.exceptions, scene)
+    return [(move.obj, move.tray) for move in moves if move.tray is not None]
+
+
+def misplaced_objects(instruction: Instruction, scene: Scene) -> list[tuple[SceneObject, Platform]]:
+    """Objets d'un tri qui ne sont pas encore sur le plateau que les règles leur donnent.
+
+    Liste vide : la scène respecte les règles et les exceptions.
+    """
+    return [(obj, tray) for obj, tray in sort_assignments(instruction, scene) if not _is_on(obj, tray)]
 
 
 def to_controller_steps(plan: Plan, scene: Scene) -> list[dict[str, Any]]:
