@@ -52,6 +52,14 @@ GRIPPER_DEFAULT = 17.0
 # cible, après avoir bougé, signale un objet entre les mâchoires.
 GRIPPER_TOLERANCE = float(os.environ.get("GRIPPER_TOLERANCE", "2.0"))
 GRIPPER_MIN_TRAVEL = float(os.environ.get("GRIPPER_MIN_TRAVEL", "5.0"))
+# Ouverture : seule compte une pince assez ouverte pour passer autour du cube.
+# Constaté : ouverture vers 60 arrêtée à 58 en fin de course lente, puis jugée
+# en échec alors que la pince finissait de s'ouvrir.
+GRIPPER_OPEN_TOLERANCE = float(os.environ.get("GRIPPER_OPEN_TOLERANCE", "6.0"))
+
+# Avant chaque ordre, attente que le bras se libère (fin de course de la pince,
+# stabilisation après un chargement ou un arrêt) au lieu d'un refus immédiat.
+READY_TIMEOUT = float(os.environ.get("SANDBOX_READY_TIMEOUT", "15.0"))
 
 # Suivi de l'angle : la pince met ~5 s pour 50 degrés et l'API signale le
 # mouvement avec retard. Angle figé = variation <= GRIPPER_STEADY_DEG sur

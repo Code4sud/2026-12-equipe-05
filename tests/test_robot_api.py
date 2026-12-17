@@ -175,3 +175,44 @@ def test_settling_times_out_if_the_arm_never_stops():
     api = SettlingSandbox(busy_reads=10**9)
     with pytest.raises(TimeoutError):
         api.wait_until_settled(timeout=0.05)
+
+
+def test_opening_nearly_complete_is_accepted():
+    # Constaté en démo : ouverture vers 60 jugée figée à 58 en fin de course lente.
+    api = FakeSandbox(start=17.0, trajectory=[40.0, 55.0] + [57.96] * 10)
+    assert api.move_gripper(60.0)["gripper"] == pytest.approx(57.96)
+
+
+def test_closing_short_of_target_without_object_still_raises():
+    # La tolérance large ne vaut que pour l'ouverture.
+    api = FakeSandbox(start=60.0, trajectory=[60.0] * 20)
+    with pytest.raises(MotionFailedError):
+        api.move_gripper(20.0)
+
+
+class BusySandbox(SandboxClient):
+    """Bras « executing » pendant ``busy_reads`` lectures de l'état."""
+
+    def __init__(self, busy_reads):
+        super().__init__(base_url="http://fake", poll_interval=0.001)
+        self.busy_reads = busy_reads
+        self.reads = 0
+
+    def get_state(self):
+        self.reads += 1
+        busy = self.reads <= self.busy_reads
+        return {"status": {"connected": True}, "move": {"data": {
+            **_move_data(busy), "state": "executing" if busy else "succeeded",
+        }}}
+
+
+def test_ensure_ready_waits_for_the_arm_to_free_up():
+    api = BusySandbox(busy_reads=5)
+    api.ensure_ready(timeout=2)
+    assert api.reads > 5
+
+
+def test_ensure_ready_refuses_an_arm_that_stays_busy():
+    api = BusySandbox(busy_reads=10**9)
+    with pytest.raises(robot_api.NotReadyError, match="robot occupé"):
+        api.ensure_ready(timeout=0.05)

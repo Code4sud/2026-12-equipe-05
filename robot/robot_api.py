@@ -21,12 +21,14 @@ from config.settings import (
     BASE_URL,
     GRIPPER_LIMIT,
     GRIPPER_MIN_TRAVEL,
+    GRIPPER_OPEN_TOLERANCE,
     GRIPPER_START_TIMEOUT,
     GRIPPER_STEADY_DEG,
     GRIPPER_STEADY_READS,
     GRIPPER_TOLERANCE,
     HTTP_TIMEOUT,
     IDLE_TIMEOUT,
+    READY_TIMEOUT,
     JOINT_LIMITS,
     POSE_LIMITS,
     POLL_INTERVAL,
@@ -142,13 +144,18 @@ class SandboxClient:
             )
         )
 
-    def ensure_ready(self) -> None:
-        """Refuse toute commande si le robot est déconnecté ou occupé."""
+    def ensure_ready(self, timeout: Optional[float] = None) -> None:
+        """Refuse toute commande si le robot est déconnecté ; s'il est occupé,
+        attend qu'il se libère (``READY_TIMEOUT`` s) avant de refuser.
+
+        Sans cette attente, la fin de course de la pince ou la stabilisation
+        après un arrêt faisaient refuser tous les ordres suivants d'un coup.
+        """
         state = self.get_state()
         if not state["status"]["connected"]:
             raise NotReadyError("robot non connecté : commande refusée")
         move = state["move"]["data"]
-        if any(
+        if not any(
             (
                 move["planning"],
                 move["executing"],
@@ -157,7 +164,11 @@ class SandboxClient:
                 move["gripper_executing"],
             )
         ):
-            raise NotReadyError(f"robot occupé (état {move['state']}) : commande refusée")
+            return
+        try:
+            self.wait_until_settled(timeout=READY_TIMEOUT if timeout is None else timeout, calm=0.5)
+        except TimeoutError:
+            raise NotReadyError(f"robot occupé (état {move['state']}) : commande refusée") from None
 
     def wait_until_idle(self, timeout: Optional[float] = None) -> Dict[str, Any]:
         """Attend la fin du mouvement courant, avec timeout.
@@ -283,7 +294,10 @@ class SandboxClient:
             return body
         closing = gripper < start
         angle = self._wait_gripper(gripper, start)
-        if abs(angle - gripper) <= GRIPPER_TOLERANCE:
+        reached = abs(angle - gripper) <= GRIPPER_TOLERANCE
+        # Une ouverture presque complète suffit : la fin de course est lente.
+        opened = not closing and angle >= gripper - GRIPPER_OPEN_TOLERANCE
+        if reached or opened:
             # Cible atteinte : l'API finit la convergence avant de repasser au
             # repos, et refuserait la commande suivante d'ici là.
             try:
