@@ -16,7 +16,12 @@ interface/lancer_demo.sh --sans-oreus  # Gemini (si configuré), puis agent dét
 interface/lancer_demo.sh --sans-llm    # agent déterministe uniquement
 ```
 
-Seules les variables `OREUS_*` et `GEMINI_*` de `.env` sont lues, sans être affichées. Gemini (`GEMINI_API_KEY`, modèle `GEMINI_MODEL`, défaut `gemini-3.5-flash-lite`) est un secours pour les essais et la démo : il ne prend la main que si Oreus tombe avant tout mouvement, et le journal l'affiche (« Oreus indisponible : bascule sur Gemini (secours) »). Seuls la consigne et le résumé de la scène lui sont envoyés, jamais d'image. `window.AGENT_API_URL` doit être renseigné dans `config.local.js` (voir « Backend »).
+Le lanceur lit `LLM_PROVIDERS`, `OREUS_*` et `GEMINI_*` dans `.env`.
+Par défaut, la traduction JSON est essayée avec Oreus, puis avec Gemini,
+puis effectuée par les règles locales. Le journal affiche le résultat de
+chaque appel au modèle. Le chat montre le fournisseur, l'objectif compris
+et sa justification. La page se connecte au backend via `window.AGENT_API_URL`
+dans `config.local.js` (voir « Backend »).
 
 ## Organisation des modules
 

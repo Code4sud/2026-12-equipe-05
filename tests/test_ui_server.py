@@ -1,3 +1,4 @@
+import json
 import math
 import threading
 import time
@@ -6,16 +7,10 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
-from agent.agent import ToolCall
 from agent.models import Scene
-from agent.oreus import OreusError
 from agent.perception import AlwaysSuccessVerifier, StaticSceneObserver
 from agent.ui_server import (
-    _GEMINI_MODELE,
-    _GEMINI_URL,
-    _GeminiToolModel,
     _creer_controle_prise,
-    _creer_gemini,
     _creer_verificateur,
     create_app,
 )
@@ -101,8 +96,7 @@ def _client(**options):
     # Scène figée : la vérification visuelle de #10 conclurait toujours à l'échec.
     options.setdefault("verifier_factory", lambda api: AlwaysSuccessVerifier("Mouvement exécuté."))
     options.setdefault("grasp_check_factory", lambda api, observer: None)
-    options.setdefault("model_factory", lambda: None)
-    options.setdefault("fallback_model_factory", lambda: None)
+    options.setdefault("modeles_factory", list)
     return TestClient(create_app(api_factory=fabrique, **options)), fabrique
 
 
@@ -143,7 +137,7 @@ def test_etat_initial_et_validation_du_curseur():
                         "loading": False, "journal_start": 0},
             "system": {"agent": "idle", "robot": "idle", "vision": "unknown"},
             "scene": None, "plan": None, "result": None, "journal": [], "next": 0,
-            "joints": None, "pose": None, "messages": [], "messages_next": 0,
+            "joints": None, "pose": None, "fournisseur": None, "messages": [], "messages_next": 0,
         }
         for invalide in ("-1", "1.5", ""):
             _verifier_erreur(client.get("/ui/state", params={"since": invalide}), 400)
@@ -317,7 +311,7 @@ def test_arret_intercepte_le_post_apres_le_controle_de_disponibilite(monkeypatch
 
     monkeypatch.setattr(SandboxClient, "ensure_ready", attendre_disponibilite)
     monkeypatch.setattr(SandboxClient, "_request", requete)
-    app = create_app(observer_factory=lambda api: StaticSceneObserver(SCENE), model_factory=lambda: None)
+    app = create_app(observer_factory=lambda api: StaticSceneObserver(SCENE), modeles_factory=list)
     with TestClient(app) as client:
         mission = _lancer(client)
         try:
@@ -338,143 +332,108 @@ def test_arret_en_erreur_renvoie_502():
     assert [appel for api in fabrique.clients for appel in api.appels if appel[0] != "get_state"] == [("stop",)]
 
 
-def test_erreur_oreus_absorbee_par_agent_declenche_le_repli():
-    class ModeleEnPanne:
-        def next_step(self, historique, outils):
-            if historique[-1]["role"] == "user":
-                return ToolCall(name="detect_objects")
-            raise OreusError("Oreus ne répond plus.")
-
-    client, fabrique = _client(model_factory=ModeleEnPanne)
-    with client:
-        etat = _attendre_fin(client, _lancer(client))
-    assert etat["system"]["agent"] == "done"
-    assert etat["result"]["status"] == "success"
-    repli, = [ligne for ligne in etat["journal"] if ligne["name"] == "repli_oreus"]
-    assert repli["error"] == "Oreus ne répond plus."
-    assert "déterministe" in repli["result"]
-    assert any(appel[0] == "move_gripper" for appel in fabrique.clients[0].appels)
-
-
-def test_texte_oreus_sans_outil_declenche_le_repli():
-    class ModeleMuet:
-        def next_step(self, historique, outils):
-            return "Model provider request failed"
-
-    client, fabrique = _client(model_factory=ModeleMuet)
-    with client:
-        etat = _attendre_fin(client, _lancer(client))
-    assert etat["result"]["status"] == "success"
-    repli, = [ligne for ligne in etat["journal"] if ligne["name"] == "repli_oreus"]
-    assert "Model provider request failed" in repli["error"]
-    assert any(appel[0] == "move_gripper" for appel in fabrique.clients[0].appels)
-
-
-def test_texte_oreus_apres_un_mouvement_ne_rejoue_pas_la_mission():
-    class ModeleBavard:
-        def next_step(self, historique, outils):
-            if not any(message["role"] == "tool" for message in historique):
-                return ToolCall(name="move_robot")
-            return "Je m'arrête là."
-
-    client, fabrique = _client(model_factory=ModeleBavard)
-    with client:
-        etat = _attendre_fin(client, _lancer(client))
-    assert etat["result"]["status"] == "failure"
-    assert not [ligne for ligne in etat["journal"] if ligne["name"] == "repli_oreus"]
-    depots = [appel for appel in fabrique.clients[0].appels if appel[0] == "move_gripper"]
-    assert depots and len([ligne for ligne in etat["journal"] if ligne["name"] == "move_robot"]) == 1
-
-
-class ModeleScript:
-    """Modèle qui enchaîne les outils de la mission, comme un LLM obéissant."""
-
-    SCRIPT = ("detect_objects", "move_robot", "verify_result")
-
-    def __init__(self):
-        self.appels = 0
-
-    def next_step(self, historique, outils):
-        self.appels += 1
-        faits = sum(message["role"] == "tool" for message in historique)
-        return ToolCall(name=self.SCRIPT[faits]) if faits < len(self.SCRIPT) else "Terminé."
+OBJECTIF_JSON = json.dumps({
+    "instruction": {
+        "action": "move_object", "object": {"color": "blue"}, "destination": {"color": "blue"},
+    },
+    "pourquoi": "Le plateau bleu est demandé explicitement.",
+})
 
 
 class ModeleTexte:
-    def __init__(self, texte="Model provider request failed"):
-        self.texte = texte
+    def __init__(self, *reponses):
+        self.reponses = iter(reponses)
+        self.appels = []
 
-    def next_step(self, historique, outils):
-        return self.texte
+    def complete(self, messages):
+        assert all(set(message) == {"role", "content"} for message in messages)
+        assert all(message["role"] in {"system", "user", "assistant"} for message in messages)
+        self.appels.append(messages)
+        return next(self.reponses)
 
 
-def _replis(etat):
-    return [(ligne["name"], ligne["result"]) for ligne in etat["journal"] if ligne["name"].startswith("repli_")]
-
-
-def test_oreus_en_panne_bascule_sur_gemini():
-    gemini = ModeleScript()
-    client, fabrique = _client(model_factory=ModeleTexte, fallback_model_factory=lambda: gemini)
+def test_comprehension_precede_le_plan_et_les_mouvements():
+    modele = ModeleTexte(OBJECTIF_JSON)
+    client, fabrique = _client(modeles_factory=lambda: [("oreus", modele)])
     with client:
-        etat = _attendre_fin(client, _lancer(client))
-    assert etat["result"]["status"] == "success"
-    assert _replis(etat) == [("repli_oreus", "Nouvel essai avec Gemini.")]
-    assert gemini.appels >= 3
-    assert len([ligne for ligne in etat["journal"] if ligne["name"] == "move_robot"]) == 1
+        etat = _attendre_fin(client, _lancer(client, "Amène le bleu à bon port."))
+        assert etat["result"]["status"] == "success"
+        assert etat["plan"]["actions"][0]["object_id"] == "bleu"
+        assert etat["fournisseur"] == "oreus"
+        assert etat["messages"] == [{
+            "index": 0, "text": "Oreus · Déposer le cube bleu sur le plateau bleu. "
+            "Le plateau bleu est demandé explicitement.",
+        }]
+        assert etat["messages_next"] == 1
+        assert _etat(client, messages_since=1)["messages"] == []
+    noms = [ligne["name"] for ligne in etat["journal"]]
+    assert noms[:3] == ["observe_scene", "appel_llm", "robot_step"]
+    assert noms.count("move_robot") == 1
+    assert noms[-1] == "verify_result"
+    assert len(modele.appels) == 1
     assert any(appel[0] == "move_gripper" for appel in fabrique.clients[0].appels)
 
 
-def test_oreus_et_gemini_en_panne_basculent_sur_le_deterministe():
-    client, fabrique = _client(
-        model_factory=ModeleTexte, fallback_model_factory=lambda: ModeleTexte("quota dépassé"),
-    )
+def test_oreus_et_gemini_invalides_basculent_sur_les_regles_locales():
+    oreus = ModeleTexte("Model provider request failed", '{"plan_id": "inventé"}')
+    gemini = ModeleTexte("quota dépassé", "{}")
+    client, fabrique = _client(modeles_factory=lambda: [("oreus", oreus), ("gemini", gemini)])
     with client:
         etat = _attendre_fin(client, _lancer(client))
+    assert etat["fournisseur"] == "local"
     assert etat["result"]["status"] == "success"
-    assert _replis(etat) == [
-        ("repli_oreus", "Nouvel essai avec Gemini."),
-        ("repli_gemini", "Nouvel essai avec le traitement déterministe."),
+    appels = [ligne for ligne in etat["journal"] if ligne["name"] == "appel_llm"]
+    assert [ligne["arguments"]["fournisseur"] for ligne in appels] == ["oreus", "oreus", "gemini", "gemini"]
+    assert all(ligne["error"] and ligne["arguments"]["duree_ms"] >= 0 for ligne in appels)
+    assert any(appel[0] == "move_gripper" for appel in fabrique.clients[0].appels)
+
+
+def test_question_du_modele_puis_reponse_en_contexte():
+    modele = ModeleTexte('{"question": "Sur quel plateau ?"}', OBJECTIF_JSON)
+    client, fabrique = _client(modeles_factory=lambda: [("gemini", modele)])
+    with client:
+        etat = _attendre_fin(client, _lancer(client, "Dépose le cube bleu."))
+        assert etat["result"]["clarification_question"] == "Sur quel plateau ?"
+        assert fabrique.clients[0].appels == []
+        reponse = client.post("/ui/answer", json={"text": "Sur le bleu."})
+        assert reponse.status_code == 202
+        etat = _attendre_fin(client, reponse.json()["id"])
+        assert etat["result"]["status"] == "success"
+        assert etat["fournisseur"] == "gemini"
+        assert etat["messages_next"] == 2
+    assert modele.appels[1][1:] == [
+        {"role": "user", "content": "Dépose le cube bleu."},
+        {"role": "assistant", "content": "Sur quel plateau ?"},
+        {"role": "user", "content": "Sur le bleu."},
     ]
-    gemini, = [ligne for ligne in etat["journal"] if ligne["name"] == "repli_gemini"]
-    assert "Gemini a répondu sans appeler d'outil : quota dépassé" == gemini["error"]
-    assert any(appel[0] == "move_gripper" for appel in fabrique.clients[0].appels)
 
 
-def test_gemini_seul_quand_oreus_absent():
-    gemini = ModeleScript()
-    client, _ = _client(fallback_model_factory=lambda: gemini)
+def test_rangement_sans_regles_demande_une_precision_meme_en_local():
+    client, fabrique = _client()
+    with client:
+        etat = _attendre_fin(client, _lancer(client, "Exécute le rangement ; si la consigne est ambiguë, demande une précision avant d’agir."))
+        assert etat["result"]["status"] == "clarification_needed"
+        assert fabrique.clients[0].appels == []
+        reponse = client.post("/ui/answer", json={"text": CONSIGNE})
+        etat = _attendre_fin(client, reponse.json()["id"])
+        assert etat["result"]["status"] == "success"
+
+
+def test_objectif_du_modele_reste_soumis_a_la_verification_d_ambiguite():
+    donnees = json.loads(OBJECTIF_JSON)
+    donnees["instruction"]["object"]["color"] = "red"
+    modele = ModeleTexte(json.dumps(donnees))
+    client, fabrique = _client(modeles_factory=lambda: [("oreus", modele)])
     with client:
         etat = _attendre_fin(client, _lancer(client))
-    assert etat["result"]["status"] == "success"
-    assert _replis(etat) == []
-    assert gemini.appels >= 3
-
-
-def test_panne_du_modele_apres_un_mouvement_ne_rejoue_pas_la_mission():
-    class ModeleQuiTombe:
-        def next_step(self, historique, outils):
-            if not any(message["role"] == "tool" for message in historique):
-                return ToolCall(name="move_robot")
-            raise OreusError("coupure réseau")
-
-    client, _ = _client(model_factory=ModeleQuiTombe, fallback_model_factory=ModeleScript)
-    with client:
-        etat = _attendre_fin(client, _lancer(client))
-    assert etat["result"]["status"] == "failure"
-    assert _replis(etat) == []
-    assert len([ligne for ligne in etat["journal"] if ligne["name"] == "move_robot"]) == 1
-
-
-def test_gemini_configure_par_l_environnement(monkeypatch):
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_MODEL", raising=False)
-    monkeypatch.delenv("GEMINI_BASE_URL", raising=False)
-    assert _creer_gemini() is None
-    monkeypatch.setenv("GEMINI_API_KEY", " cle-de-test ")
-    modele = _creer_gemini()
-    assert (modele.base_url, modele.api_key, modele.model) == (_GEMINI_URL, "cle-de-test", _GEMINI_MODELE)
-    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-pro")
-    assert _creer_gemini().model == "gemini-2.5-pro"
+        assert etat["result"]["status"] == "clarification_needed"
+        assert "deux cubes rouges" in etat["result"]["clarification_question"]
+        assert fabrique.clients[0].appels == []
+        reponse = client.post("/ui/answer", json={"text": "le grand"})
+        etat = _attendre_fin(client, reponse.json()["id"])
+        assert etat["plan"]["actions"][0]["object_id"] == "rouge_grand"
+        assert etat["result"]["status"] == "success"
+    assert len(modele.appels) == 1
 
 
 def test_exception_finale_apparait_dans_etat_et_journal():
@@ -509,7 +468,7 @@ def test_observation_depuis_scene_file(monkeypatch, tmp_path):
     chemin.write_text(SCENE.model_dump_json(), encoding="utf-8")
     monkeypatch.setenv("SCENE_FILE", str(chemin))
     fabrique = FabriqueClients()
-    app = create_app(api_factory=fabrique, model_factory=lambda: None)
+    app = create_app(api_factory=fabrique, modeles_factory=list)
     with TestClient(app) as client:
         assert _attendre_fin(client, _lancer(client))["scene"] == SCENE.model_dump(mode="json")
     assert all(appel[0] != "get_image" for appel in fabrique.clients[0].appels)
@@ -522,7 +481,7 @@ def test_observation_camera_meme_sans_calibration(monkeypatch):
     monkeypatch.delenv("SCENE_FILE", raising=False)
     monkeypatch.setattr(calibration, "load_calibration", calibration_absente)
     fabrique = FabriqueClients()
-    app = create_app(api_factory=fabrique, model_factory=lambda: None)
+    app = create_app(api_factory=fabrique, modeles_factory=list)
     with TestClient(app) as client:
         etat = _attendre_fin(client, _lancer(client))
     assert etat["system"]["vision"] == "ready"
@@ -594,46 +553,6 @@ def test_profondeur_indisponible_renvoie_502(monkeypatch):
     client, _ = _client()
     with client:
         _verifier_erreur(client.get("/ui/depth"), 502)
-
-
-def test_gemini_renvoie_la_thought_signature_au_tour_suivant():
-    class Reponse:
-        status_code = 200
-
-        def __init__(self, message):
-            self._message = message
-            self.text = ""
-
-        def json(self):
-            return {"choices": [{"message": self._message}]}
-
-    class Session:
-        def __init__(self):
-            self.corps = []
-
-        def post(self, url, json, headers, timeout):
-            self.corps.append(json)
-            return Reponse({"tool_calls": [{
-                "id": "x", "type": "function",
-                "function": {"name": "observe_scene", "arguments": "{}"},
-                "extra_content": {"google": {"thought_signature": "sig-1"}},
-            }]})
-
-    session = Session()
-    modele = _GeminiToolModel(base_url=_GEMINI_URL, api_key="cle", model=_GEMINI_MODELE, session=session)
-    historique = [{"role": "user", "content": CONSIGNE}]
-    decision = modele.next_step(historique)
-    assert decision.name == "observe_scene"
-    historique += [
-        {"role": "assistant", "content": "", "tool_calls": [{
-            "id": "call-1", "type": "function", "function": {"name": "observe_scene", "arguments": "{}"},
-        }]},
-        {"role": "tool", "name": "observe_scene", "tool_call_id": "call-1", "content": "{}"},
-    ]
-    modele.next_step(historique)
-    appel, = [m for m in session.corps[1]["messages"] if m["role"] == "assistant"][0]["tool_calls"]
-    assert appel["extra_content"] == {"google": {"thought_signature": "sig-1"}}
-    assert "extra_content" not in historique[1]["tool_calls"][0]
 
 
 def test_verification_de_10_branchee_par_defaut(monkeypatch):
@@ -746,28 +665,3 @@ def test_telemetrie_en_arriere_plan_et_http_500(monkeypatch):
         while (etat := _etat(client))["pose"] is not None and time.monotonic() < limite:
             time.sleep(0.005)
         assert etat["pose"] is etat["joints"] is None
-
-
-def test_messages_du_modele_avec_appel_et_conclusion():
-    class ModeleAvecTexte(ModeleScript):
-        def next_step(self, historique, outils):
-            decision = super().next_step(historique, outils)
-            if isinstance(decision, ToolCall):
-                if decision.name == "move_robot":
-                    return ToolCall(name="move_robot", content="Je déplace le cube bleu.")
-                return decision
-            assert outils == []
-            assert any(message.get("content") == "Je déplace le cube bleu." for message in historique)
-            return "Le dépôt est vérifié."
-
-    client, _ = _client(model_factory=ModeleAvecTexte)
-    with client:
-        etat = _attendre_fin(client, _lancer(client))
-        assert etat["result"]["status"] == "success"
-        assert etat["messages"] == [
-            {"index": 0, "text": "Je déplace le cube bleu."},
-            {"index": 1, "text": "Le dépôt est vérifié."},
-        ]
-        assert etat["messages_next"] == 2
-        assert _etat(client, messages_since=1)["messages"] == etat["messages"][1:]
-        assert _etat(client, messages_since=2)["messages"] == []

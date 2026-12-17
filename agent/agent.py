@@ -579,7 +579,7 @@ class Agent:
         self.executed_plan = None
 
     def process_instruction(self, phrase: str) -> MissionResult:
-        """Mission complète, sans modèle : consigne, observation, plan, exécution, vérification.
+        """Mission complète : compréhension, plan, exécution et vérification déterministes.
 
         Ambiguïté : ``ask_clarification`` et aucun mouvement. Échec : replan sur
         une nouvelle observation, ``max_attempts`` tentatives au maximum, puis un

@@ -44,25 +44,39 @@ Un champ inconnu est refusé : un JSON du LLM qui invente des coordonnées écho
 
 Gauche et droite suivent le repère ROS : +y est à gauche du robot. Si la caméra ou le jury lisent la scène dans l'autre sens, `LEFT_IS_POSITIVE_Y=0` inverse ce sens.
 
-## Agent : qui décide quoi
+## Agent de démo
 
-`agent/agent.py` tient une règle unique : **Oreus orchestre, le Python valide et commande.** Le modèle choisit parmi six outils (`observe_scene`, `detect_objects`, `move_robot`, `control_gripper`, `verify_result`, `ask_clarification`) et rien d'autre. Il ne reçoit jamais l'URL de la sandbox, ne compose aucune requête HTTP et ne fournit aucune coordonnée : seul le Python appelle `SandboxClient`. `move_robot` n'accepte qu'un plan déjà passé par `validate_plan` puis converti par `to_controller_steps` ; `control_gripper` n'accepte qu'un état `open` ou `closed`, jamais un angle. Un outil inconnu ou un argument interdit est refusé et journalisé, sans atteindre la sandbox.
+Le serveur observe la scène, puis demande au modèle de traduire la consigne en
+un JSON `Comprehension`. Le schéma Pydantic impose un objectif `Instruction`
+accompagné d'une justification, ou une question de clarification.
+La scène et la mémoire servent à contrôler l'ambiguïté et à interpréter les
+réponses courtes. Le Python choisit le plan, commande le robot, vérifie le
+résultat et replanifie en cas d'échec. Le chat affiche l'objectif validé, sa
+justification et l'origine de la traduction.
 
-L'ordre d'une mission est fixé par le code, pas par le modèle : consigne, observation, `parse_instruction`, `detect_ambiguity`. Si la cible est ambiguë, `ask_clarification` s'arrête là et **aucun mouvement n'est commandé**. Sinon `build_plan`, `execute_plan`, puis `verify_result`. En cas d'échec, replan sur une nouvelle observation dans la limite de `MAX_ATTEMPTS`, puis un `MissionResult` en échec explicite. Une erreur du contrôleur déclenche `emergency_stop`, puis remonte dans le journal et dans `MissionResult.last_error`.
+Chaque appel au modèle indique dans le journal le fournisseur, la durée, le
+verdict de validation et le nombre de jetons si le service le fournit. Un
+JSON invalide est redemandé une fois avec l'erreur de validation. En cas
+d'échec ou de panne, l'agent essaie le fournisseur suivant, puis les règles
+locales. Les anciens appels d'outils restent disponibles pour le serveur MCP.
 
-Chaque appel d'outil est journalisé (nom, arguments, résultat ou erreur, horodatage) dans `Agent.journal` / `journal_dicts()`, prêt pour l'interface de démo (#15). Aucun second LLM ne résume la mission.
+### Choisir les fournisseurs
 
-### Brancher Oreus
+`LLM_PROVIDERS` vaut `oreus,gemini` par défaut. Par exemple,
+`LLM_PROVIDERS=gemini,oreus` inverse la priorité. Une liste vide active les
+règles locales. Le lanceur accepte aussi `--sans-oreus` et `--sans-llm`.
 
-L'adaptateur suit la référence [docs.oreus.ai](https://docs.oreus.ai/en/docs/api) : `POST /api/v1/external/inference/chat/completions`, avec une **clé de modèle**. Une clé d'agent ignore `tools` et ne peut pas appeler `move_robot`. `OREUS_MODEL` est l'identifiant renvoyé par `GET /api/v1/external/inference/models`.
+- Pour Oreus, renseigner `OREUS_API_KEY` et `OREUS_MODEL`. `OREUS_BASE_URL`
+  vaut par défaut `https://app.oreus.ai`.
+- Pour Gemini, renseigner `GEMINI_API_KEY`. `GEMINI_BASE_URL` et
+  `GEMINI_MODEL` permettent de changer le point d'accès compatible OpenAI
+  et le modèle par défaut (`gemini-3.5-flash-lite`).
+- Pour ajouter un fournisseur compatible OpenAI, ajouter son nom à
+  `LLM_PROVIDERS` et définir les variables `<NOM>_API_KEY`, `<NOM>_MODEL`
+  et `<NOM>_BASE_URL` dans l'environnement du backend. Utiliser l'URL
+  complète du point d'accès `chat/completions` si son préfixe diffère de `/v1`.
 
-```bash
-export OREUS_BASE_URL="https://app.oreus.ai"
-export OREUS_API_KEY="…"          # clé de modèle, jamais dans le dépôt
-export OREUS_MODEL="…"            # id listé par l'API
-```
-
-Sans ces réglages, `make_model()` renvoie `None` et l'agent retombe sur `parse_instruction` sans réseau. `verify_result` relit la scène après le mouvement. Un JSON d'arguments illisible n'exécute rien.
+Un fournisseur sans clé est ignoré.
 
 ### En attente des modules voisins
 

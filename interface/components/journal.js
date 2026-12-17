@@ -28,9 +28,7 @@ const CHECK_FR = {
 const OBSERVATION_FR = {
   observe_scene: "Observation de la scène",
   detect_objects: "Détection des objets",
-  repli_oreus: "Oreus indisponible : suite de la mission sans le LLM",
-  repli_oreus_gemini: "Oreus indisponible : bascule sur Gemini (secours)",
-  repli_gemini: "Gemini indisponible : suite de la mission sans le LLM",
+  appel_llm: "Compréhension de la consigne",
   unknown: "Appel d’un outil non répertorié",
 };
 
@@ -160,6 +158,13 @@ function logVerification(event) {
 
 function logObservation(event) {
   const label = Object.hasOwn(OBSERVATION_FR, event.tool) ? OBSERVATION_FR[event.tool] : OBSERVATION_FR.unknown;
+  if (event.tool === "appel_llm") {
+    const fournisseur = { oreus: "Oreus", gemini: "Gemini" }[event.fournisseur] ?? event.fournisseur;
+    const details = [label, fournisseur, event.error || "JSON validé", `${event.duree_ms} ms`];
+    if (Number.isInteger(event.tokens)) details.push(`${event.tokens} jetons`);
+    logEntry("observation", "Modèle", escapeHtml(details.join(" · ")));
+    return;
+  }
   logEntry("observation", "Outil", escapeHtml(label));
 }
 

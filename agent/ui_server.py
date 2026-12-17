@@ -4,8 +4,8 @@ Lancement depuis la racine du dépôt avec ``python -m agent.ui_server``.
 ``UI_HOST`` vaut 127.0.0.1 et ``UI_PORT`` vaut 8791 par défaut.
 ``UI_ALLOWED_ORIGINS`` remplace les origines CORS (séparées par des virgules).
 ``SCENE_FILE`` fournit une scène JSON à la place des caméras.
-``GEMINI_API_KEY`` (et ``GEMINI_MODEL``, défaut gemini-3.5-flash-lite) active un
-modèle de secours : Oreus d'abord, Gemini s'il tombe, puis le déterministe.
+``LLM_PROVIDERS`` règle l’ordre des traducteurs JSON. Par défaut : Oreus, Gemini,
+puis les règles locales.
 
 GET /ui/state?since=n&messages_since=m lit l'état, le journal et les
 messages du modèle à partir des deux curseurs. Un chargement de scénario
@@ -48,10 +48,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
-from agent.agent import MOTION_TOOLS, Agent, FallbackToolModel, ToolCall, ToolCallingModel
+from agent.agent import Agent, AgentError
+from agent.llm import FallbackModel, TextModel, comprendre, modeles_configures
 from agent.mcp_server import FileSceneObserver
 from agent.models import Instruction, MissionResult, Scene
-from agent.oreus import OreusError, OreusToolModel, make_model
+from agent.nlp_parser import InstructionParseError, decrire_instruction, detect_ambiguity, parse_french
 from agent.perception import AlwaysSuccessVerifier, ResultVerifier, SceneObserver
 from config.settings import GRIPPER_LIMIT, JOINT_LIMITS, SAFE_POSE, SCENARIO_IDS
 from robot.robot_api import SandboxClient, SandboxError
@@ -60,62 +61,6 @@ from vision import calibration, vision
 
 _ORIGINES = ("http://127.0.0.1:8765", "http://localhost:8765", "https://code4sud.github.io")
 _MESSAGE_ARRET = "Mission interrompue par l'arrêt d'urgence."
-# Point d'accès compatible OpenAI de Gemini : l'adaptateur d'Oreus s'en sert tel quel.
-_GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
-_GEMINI_MODELE = "gemini-3.5-flash-lite"
-
-
-class _GeminiToolModel(OreusToolModel):
-    """Adaptateur d'Oreus pointé sur Gemini, qui renvoie les thought_signature.
-
-    Gemini 3 joint une signature (``extra_content``) à chaque appel d'outil et
-    refuse le tour suivant si elle manque. L'historique est reconstruit par
-    ``Agent.run_agent``, qui ne garde que le nom et les arguments : on retient
-    donc les signatures, dans l'ordre des appels, pour les réinjecter.
-    Une instance par mission (l'usine est appelée à chaque mission).
-    """
-
-    def __init__(self, **kwargs: Any):
-        super().__init__(**kwargs)
-        self._signatures: list[Any] = []
-
-    def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
-        try:
-            message = super()._post(payload)
-        except OreusError as exc:
-            raise OreusError(str(exc).replace("Oreus", "Gemini", 1)) from exc
-        appels = message.get("tool_calls") or []
-        if appels:
-            self._signatures.append(appels[0].get("extra_content"))
-        return message
-
-    def _messages(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        messages = super()._messages(history)
-        rang = 0
-        for message in messages:
-            if message.get("role") != "assistant" or not message.get("tool_calls"):
-                continue
-            signature = self._signatures[rang] if rang < len(self._signatures) else None
-            if signature:
-                premier, *suite = message["tool_calls"]
-                message["tool_calls"] = [{**premier, "extra_content": signature}, *suite]
-            rang += 1
-        return messages
-
-
-def _creer_gemini() -> ToolCallingModel | None:
-    """Modèle de secours pour les essais et la démo, si GEMINI_API_KEY est défini.
-
-    Oreus reste le modèle prévu ; Gemini ne sert que s'il tombe en panne.
-    """
-    cle = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not cle:
-        return None
-    return _GeminiToolModel(
-        base_url=os.environ.get("GEMINI_BASE_URL", "").strip() or _GEMINI_URL,
-        api_key=cle,
-        model=os.environ.get("GEMINI_MODEL", "").strip() or _GEMINI_MODELE,
-    )
 
 
 class _ObservateurCamera:
@@ -232,92 +177,74 @@ class _AgentInterface(Agent):
         robot: _RobotMission,
         observer: SceneObserver,
         verifier: ResultVerifier,
-        grasp_check: Callable[..., Any] | None = None,
+        grasp_check: Callable[..., Any] | None,
+        modeles_factory: Callable[[], list[tuple[str, TextModel]]],
     ):
         super().__init__(api=robot, observer=observer, verifier=verifier, grasp_check=grasp_check)
         self.robot = robot
         self.reponse = False
+        self.modeles_factory = modeles_factory
+        self.fournisseur: str | None = None
+        self.debut_conversation = 0
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
         self.robot.verifier_arret()
         return super().call_tool(name, arguments)
 
+    def _journaliser_llm(self, details: dict, erreur: str | None) -> None:
+        self._log("appel_llm", details, result="JSON validé" if erreur is None else None, error=erreur)
+
     def _read_consigne(self, phrase: str) -> Instruction:
+        scene = self._require_scene()
+        attente = self.memory.pending if self.reponse else None
+        # Une précision courte sur un objectif connu passe par la mémoire.
+        if attente is not None and attente.object is not None:
+            instruction = self.memory.resolve(phrase, scene)
+            return self._publier_comprehension(instruction, "local")
+
         if not self.reponse:
-            return super()._read_consigne(phrase)
-        self.instruction = self.memory.resolve(phrase, self._require_scene())
-        self.memory.remember(self.instruction)
-        return self.instruction
-
-    def _ask_clarification(self, question: str) -> dict[str, Any]:
-        resultat = super()._ask_clarification(question)
-        if self.memory.pending is None and self.instruction is not None:
-            self.memory.pending = self.instruction.model_copy(
-                update={"clarification_needed": resultat["question"]}
+            self.debut_conversation = len(self.memory.turns)
+            self.memory.pending = None
+        contexte = [
+            {"role": "user" if tour.role == "user" else "assistant", "content": tour.text}
+            for tour in self.memory.turns[self.debut_conversation:]
+        ]
+        self.memory.add_user(phrase)
+        modeles = FallbackModel(self.modeles_factory(), self._journaliser_llm, self.robot.verifier_arret)
+        traduction = comprendre(phrase, scene, modeles, contexte)
+        self.robot.verifier_arret()
+        if traduction is not None:
+            comprehension, fournisseur = traduction
+            instruction = comprehension.instruction or Instruction(
+                action="move_object", clarification_needed=comprehension.question
             )
-        return resultat
+            return self._publier_comprehension(
+                detect_ambiguity(instruction, scene), fournisseur, comprehension.pourquoi
+            )
 
-    def run_agent(
-        self, phrase: str, model: ToolCallingModel | None = None, max_steps: int = 12
-    ) -> MissionResult:
-        modele = model if model is not None else _ModeleLocal(self)
-        return super().run_agent(phrase, model=modele, max_steps=max_steps)
-
-
-class _ModeleLocal:
-    """Joue le script de repli sur le journal de cette mission."""
-
-    def __init__(self, agent: Agent):
-        self.agent = agent
-        self.debut = len(agent.journal)
-
-    def next_step(self, history: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ToolCall | str:
-        outils_appeles = {ligne.name: ligne for ligne in self.agent.journal[self.debut:]}
-        mouvement = outils_appeles.get("move_robot")
-        if mouvement is not None and mouvement.error is not None:
-            return ""
-        for nom in FallbackToolModel.SCRIPT:
-            if nom not in outils_appeles:
-                return ToolCall(name=nom)
-        return ""
-
-
-class _ModeleSurveille:
-    """Retient les pannes du modèle, absorbées par Agent.run_agent.
-
-    Une panne est une exception, ou un simple texte rendu sans verdict au lieu
-    d'un appel d'outil (Oreus répond « Model provider request failed » quand
-    son fournisseur tombe). Elle ne compte que tant qu'aucun mouvement n'est
-    parti : la mission passe alors au niveau suivant (Gemini, puis le
-    déterministe). Après un mouvement, pas de repli, pour ne pas rejouer le dépôt.
-    """
-
-    def __init__(self, modele: ToolCallingModel, agent: _AgentInterface, nom: str = "Oreus"):
-        self.modele = modele
-        self.agent = agent
-        self.nom = nom
-        self.debut = len(agent.journal)
-        self.erreur: Exception | None = None
-
-    def _mouvement_lance(self) -> bool:
-        return any(ligne.name in MOTION_TOOLS for ligne in self.agent.journal[self.debut:])
-
-    def next_step(self, history: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ToolCall | str:
-        self.agent.robot.verifier_arret()
-        resultat = self.agent.result
-        if resultat is not None and resultat.status == "clarification_needed":
-            return ""
         try:
-            decision = self.modele.next_step(history, tools)
-            if not isinstance(decision, (str, ToolCall)):
-                raise OreusError(f"Décision du modèle {self.nom} illisible.")
-            if isinstance(decision, str) and self.agent.result is None and not self._mouvement_lance():
-                self.erreur = OreusError(f"{self.nom} a répondu sans appeler d'outil : {decision[:200]}")
-            return decision
-        except Exception as exc:
-            if not self._mouvement_lance():
-                self.erreur = exc
-            raise
+            instruction = parse_french(phrase)
+        except InstructionParseError as exc:
+            if attente is None:
+                raise AgentError(f"consigne incomprise : {exc}") from exc
+            instruction = attente
+        return self._publier_comprehension(
+            detect_ambiguity(instruction, scene), "local", "La consigne est interprétée par les règles locales."
+        )
+
+    def _publier_comprehension(
+        self, instruction: Instruction, fournisseur: str, pourquoi: str | None = None,
+    ) -> Instruction:
+        self.instruction = instruction
+        self.memory.remember(instruction)
+        self.fournisseur = fournisseur
+        origine = {"oreus": "Oreus", "gemini": "Gemini", "local": "Règles locales"}.get(fournisseur, fournisseur)
+        objectif = decrire_instruction(instruction)
+        texte = f"{origine} · {objectif}" if objectif else f"{origine} · Précision nécessaire."
+        if pourquoi:
+            texte += f" {pourquoi}"
+        self.messages.append({"index": len(self.messages), "text": texte})
+        return instruction
 
 
 async def _lire_corps(requete: Request) -> dict[str, Any]:
@@ -366,16 +293,14 @@ class _Interface:
         api_factory: Callable[[], SandboxClient],
         observer_factory: Callable[[SandboxClient], SceneObserver],
         verifier_factory: Callable[[Any], ResultVerifier],
-        model_factory: Callable[[], ToolCallingModel | None],
-        fallback_model_factory: Callable[[], ToolCallingModel | None] = lambda: None,
+        modeles_factory: Callable[[], list[tuple[str, TextModel]]],
         grasp_check_factory: Callable[[Any, SceneObserver], Callable[..., Any] | None] = lambda api, obs: None,
     ):
         self.api_factory = api_factory
         self.observer_factory = observer_factory
         self.verifier_factory = verifier_factory
         self.grasp_check_factory = grasp_check_factory
-        self.model_factory = model_factory
-        self.fallback_model_factory = fallback_model_factory
+        self.modeles_factory = modeles_factory
         self.robot = _RobotMission(api_factory)
         self.agent = self._nouvel_agent()
         self.compteur = 0
@@ -404,6 +329,7 @@ class _Interface:
             observateur,
             self.verifier_factory(self.robot),
             self.grasp_check_factory(self.robot, observateur),
+            self.modeles_factory,
         )
 
     def _reserver_robot(self) -> None:
@@ -495,6 +421,7 @@ class _Interface:
             "result": resultat.model_dump(mode="json") if resultat is not None else None,
             "joints": self.etat_robot[0],
             "pose": self.etat_robot[1],
+            "fournisseur": agent.fournisseur,
             "messages": messages[messages_since:],
             "messages_next": len(messages),
             "journal": [ligne.to_dict() for ligne in journal[since:]],
@@ -557,6 +484,7 @@ class _Interface:
             raise HTTPException(409, "Aucune question n'attend de réponse.")
 
         agent.reponse = reponse
+        agent.fournisseur = None
         agent.scene = agent.plan = agent.plan_id = None
         agent.scene_before = agent.executed_plan = None
         agent._plans.clear()
@@ -577,62 +505,9 @@ class _Interface:
     def _executer_mission(self, agent: _AgentInterface, phrase: str) -> None:
         try:
             self.robot.verifier_arret()
-            if agent.reponse:
-                agent.process_instruction(phrase)
-            else:
-                self._executer_avec_repli(agent, phrase)
+            agent.process_instruction(phrase)
         except Exception as exc:
             self.erreur_mission = f"Échec de la mission. {str(exc) or type(exc).__name__}"
-
-    def _executer_avec_repli(self, agent: _AgentInterface, phrase: str) -> None:
-        """Oreus, puis Gemini (secours), puis le traitement déterministe.
-
-        Chaque bascule laisse une ligne ``repli_oreus`` ou ``repli_gemini`` dans
-        le journal, avec la panne en ``error`` : l'écran dit quel niveau a décidé.
-        """
-        nb_tours, attente = len(agent.memory.turns), agent.memory.pending
-
-        def repartir_de_zero() -> None:
-            # Le niveau suivant réobserve et n'enregistre qu'une fois la consigne.
-            del agent.memory.turns[nb_tours:]
-            agent.memory.pending = attente
-            agent.scene = agent.plan = agent.plan_id = None
-            agent.scene_before = agent.executed_plan = None
-            agent._plans.clear()
-
-        niveaux = (("Oreus", self.model_factory), ("Gemini", self.fallback_model_factory))
-        modeles: list[tuple[str, ToolCallingModel]] = []
-        for nom, fabrique in niveaux:
-            try:
-                modele = fabrique()
-            except Exception as exc:
-                agent._log(f"repli_{nom.lower()}", {}, result="Modèle non configuré.", error=str(exc))
-                continue
-            if modele is not None:
-                modeles.append((nom, modele))
-
-        if not modeles:
-            # Aucun modèle : script d'outils local, sans LLM.
-            agent.run_agent(phrase, model=None)
-            return
-
-        for position, (nom, modele) in enumerate(modeles):
-            if position:
-                repartir_de_zero()
-            surveille = _ModeleSurveille(modele, agent, nom)
-            try:
-                agent.run_agent(phrase, model=surveille)
-                erreur = surveille.erreur
-            except OreusError as exc:
-                erreur = exc
-            if erreur is None:
-                return
-            self.robot.verifier_arret()
-            suivant = modeles[position + 1][0] if position + 1 < len(modeles) else "le traitement déterministe"
-            agent._log(f"repli_{nom.lower()}", {}, result=f"Nouvel essai avec {suivant}.", error=str(erreur))
-
-        repartir_de_zero()
-        agent.process_instruction(phrase)
 
     def _publier_fin_mission(self) -> None:
         # Côté HTTP, on constate la fin du thread sans attendre ni prendre son verrou.
@@ -686,14 +561,12 @@ def create_app(
     api_factory: Callable[[], SandboxClient] = SandboxClient,
     observer_factory: Callable[[SandboxClient], SceneObserver] = _creer_observateur,
     verifier_factory: Callable[[Any], ResultVerifier] = _creer_verificateur,
-    model_factory: Callable[[], ToolCallingModel | None] = make_model,
-    fallback_model_factory: Callable[[], ToolCallingModel | None] = _creer_gemini,
+    modeles_factory: Callable[[], list[tuple[str, TextModel]]] = modeles_configures,
     grasp_check_factory: Callable[[Any, SceneObserver], Callable[..., Any] | None] = _creer_controle_prise,
 ) -> Starlette:
     """Construit le serveur avec des dépendances remplaçables pour les tests."""
     interface = _Interface(
-        api_factory, observer_factory, verifier_factory, model_factory,
-        fallback_model_factory, grasp_check_factory,
+        api_factory, observer_factory, verifier_factory, modeles_factory, grasp_check_factory,
     )
     origine_env = os.environ.get("UI_ALLOWED_ORIGINS")
     origines = (
