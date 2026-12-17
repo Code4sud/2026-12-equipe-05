@@ -1,0 +1,527 @@
+"""Backend HTTP de l'interface de démo du bras SO-101F.
+
+Lancement depuis la racine du dépôt avec ``python -m agent.ui_server``.
+``UI_HOST`` vaut 127.0.0.1 et ``UI_PORT`` vaut 8791 par défaut.
+``UI_ALLOWED_ORIGINS`` remplace les origines CORS (séparées par des virgules).
+``SCENE_FILE`` fournit une scène JSON à la place des caméras.
+
+GET /ui/state?since=n lit l'état et le journal depuis l'index n. Un
+chargement de scénario recrée l'agent et remet le journal à zéro : le
+client réinitialise son curseur quand next < since.
+POST /ui/scenario/{id} charge une scène, POST /ui/mission et /ui/answer
+lancent une mission en arrière-plan, POST /ui/stop demande l'arrêt.
+
+L'agent est ``idle`` sans résultat, ``thinking`` pendant une mission et
+``executing`` pendant une commande de mouvement. Le résultat final donne
+``waiting_user``, ``done`` ou ``error``. Le robot est ``idle`` hors mouvement
+et ``moving`` pendant une commande. Un échec de commande donne ``error``.
+Un arrêt confirmé donne ``stopped`` jusqu'au prochain chargement réussi.
+La vision est ``ready`` dès qu'une scène existe, ``unknown`` sinon.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import threading
+from collections.abc import Callable
+from typing import Any
+
+from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
+from starlette.datastructures import Headers
+from starlette.exceptions import HTTPException
+from starlette.middleware import Middleware
+from starlette.middleware.cors import CORSMiddleware
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+
+from agent.agent import Agent, FallbackToolModel, ToolCall, ToolCallingModel
+from agent.mcp_server import FileSceneObserver
+from agent.models import Instruction, MissionResult, Scene
+from agent.oreus import OreusError, make_model
+from agent.perception import AlwaysSuccessVerifier, ResultVerifier, SceneObserver
+from config.settings import SAFE_POSE, SCENARIO_IDS
+from robot.robot_api import SandboxClient, SandboxError
+from vision import calibration, vision
+
+_ORIGINES = ("http://127.0.0.1:8765", "http://localhost:8765", "https://code4sud.github.io")
+_MESSAGE_ARRET = "Mission interrompue par l'arrêt d'urgence."
+
+
+class _ObservateurCamera:
+    """Observation provisoire, remplacée par CameraSceneObserver après la PR #28."""
+
+    def __init__(self, api: SandboxClient):
+        self.api = api
+
+    def observe(self) -> Scene:
+        rgb = vision.decode_rgb(self.api.get_image("top_rgb"))
+        profondeur = vision.decode_depth(self.api.get_image("top_depth"))
+        try:
+            parametrage = calibration.load_calibration()
+        except Exception:
+            parametrage = None
+        scene, _, _ = vision.observe(rgb, profondeur, parametrage)
+        return scene
+
+
+def _creer_observateur(api: SandboxClient) -> SceneObserver:
+    chemin = os.environ.get("SCENE_FILE", "").strip()
+    return FileSceneObserver(chemin) if chemin else _ObservateurCamera(api)
+
+
+def _creer_verificateur() -> ResultVerifier:
+    # DepositVerifier remplacera ce verdict provisoire après la PR #28.
+    return AlwaysSuccessVerifier("Mouvement exécuté. La vérification visuelle reste à brancher.")
+
+
+class _MissionInterrompue(RuntimeError):
+    """L'arrêt interdit d'envoyer la commande suivante."""
+
+
+class _ClientMission(SandboxClient):
+    """Vérifie aussi l'arrêt entre le contrôle de disponibilité et le POST de mouvement."""
+
+    def __init__(self, verifier_arret: Callable[[], None]):
+        super().__init__()
+        self._verifier_arret = verifier_arret
+
+    def _request(self, method: str, path: str, **kwargs: Any):
+        self._verifier_arret()
+        return super()._request(method, path, **kwargs)
+
+
+class _RobotMission:
+    """Suit les commandes en cours et vérifie l'arrêt entre deux mouvements."""
+
+    def __init__(self, api_factory: Callable[[], SandboxClient]):
+        self.arret = threading.Event()
+        self.api = (
+            _ClientMission(self.verifier_arret) if api_factory is SandboxClient else api_factory()
+        )
+        self.en_mouvement = False
+        self.erreur_mouvement = False
+
+    def verifier_arret(self) -> None:
+        if self.arret.is_set():
+            raise _MissionInterrompue(_MESSAGE_ARRET)
+
+    def _mouvement(self, commande, *args, **kwargs):
+        self.verifier_arret()
+        self.en_mouvement = True
+        self.erreur_mouvement = False
+        try:
+            resultat = commande(*args, **kwargs)
+        except Exception:
+            self.erreur_mouvement = True
+            self.verifier_arret()
+            raise
+        finally:
+            self.en_mouvement = False
+        self.verifier_arret()
+        return resultat
+
+    def move_pose(self, *args, **kwargs):
+        return self._mouvement(self.api.move_pose, *args, **kwargs)
+
+    def move_gripper(self, *args, **kwargs):
+        return self._mouvement(self.api.move_gripper, *args, **kwargs)
+
+    def move_joints(self, *args, **kwargs):
+        return self._mouvement(self.api.move_joints, *args, **kwargs)
+
+    def stop(self):
+        # Arrêt automatique du contrôleur en cas d'échec d'un mouvement.
+        self.verifier_arret()
+        return self.api.stop()
+
+
+class _AgentInterface(Agent):
+    """Relie la réponse HTTP à la précision gardée en mémoire par l'agent."""
+
+    def __init__(self, robot: _RobotMission, observer: SceneObserver, verifier: ResultVerifier):
+        super().__init__(api=robot, observer=observer, verifier=verifier)
+        self.robot = robot
+        self.reponse = False
+
+    def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> Any:
+        self.robot.verifier_arret()
+        return super().call_tool(name, arguments)
+
+    def _read_consigne(self, phrase: str) -> Instruction:
+        if not self.reponse:
+            return super()._read_consigne(phrase)
+        self.instruction = self.memory.resolve(phrase, self._require_scene())
+        self.memory.remember(self.instruction)
+        return self.instruction
+
+    def _ask_clarification(self, question: str) -> dict[str, Any]:
+        resultat = super()._ask_clarification(question)
+        if self.memory.pending is None and self.instruction is not None:
+            self.memory.pending = self.instruction.model_copy(
+                update={"clarification_needed": resultat["question"]}
+            )
+        return resultat
+
+    def run_agent(
+        self, phrase: str, model: ToolCallingModel | None = None, max_steps: int = 12
+    ) -> MissionResult:
+        modele = model if model is not None else _ModeleLocal(self)
+        return super().run_agent(phrase, model=modele, max_steps=max_steps)
+
+
+class _ModeleLocal:
+    """Joue le script de repli sur le journal de cette mission."""
+
+    def __init__(self, agent: Agent):
+        self.agent = agent
+        self.debut = len(agent.journal)
+
+    def next_step(self, history: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ToolCall | str:
+        outils_appeles = {ligne.name: ligne for ligne in self.agent.journal[self.debut:]}
+        mouvement = outils_appeles.get("move_robot")
+        if mouvement is not None and mouvement.error is not None:
+            return "Mouvement en échec."
+        for nom in FallbackToolModel.SCRIPT:
+            if nom not in outils_appeles:
+                return ToolCall(name=nom)
+        return "Mission terminée."
+
+
+class _ModeleSurveille:
+    """Retient les exceptions de next_step, absorbées par Agent.run_agent."""
+
+    def __init__(self, modele: ToolCallingModel, agent: _AgentInterface):
+        self.modele = modele
+        self.agent = agent
+        self.erreur: Exception | None = None
+
+    def next_step(self, history: list[dict[str, Any]], tools: list[dict[str, Any]]) -> ToolCall | str:
+        self.agent.robot.verifier_arret()
+        resultat = self.agent.result
+        if resultat is not None and resultat.status == "clarification_needed":
+            return resultat.clarification_question or "Précision demandée."
+        try:
+            decision = self.modele.next_step(history, tools)
+            if not isinstance(decision, (str, ToolCall)):
+                raise OreusError("Décision du modèle Oreus illisible.")
+            return decision
+        except Exception as exc:
+            self.erreur = exc
+            raise
+
+
+async def _lire_corps(requete: Request) -> dict[str, Any]:
+    brut = await requete.body()
+    if not brut.strip():
+        return {}
+    try:
+        corps = json.loads(brut)
+    except ValueError as exc:
+        raise HTTPException(400, "Le corps de la requête doit être un objet JSON.") from exc
+    if not isinstance(corps, dict):
+        raise HTTPException(400, "Le corps de la requête doit être un objet JSON.")
+    return corps
+
+
+async def _erreur_http(requete: Request, erreur: HTTPException) -> JSONResponse:
+    messages = {404: "Route inconnue.", 405: "Méthode non autorisée."}
+    return JSONResponse(
+        {"error": messages.get(erreur.status_code, erreur.detail)},
+        status_code=erreur.status_code,
+        headers=erreur.headers,
+    )
+
+
+async def _erreur_interne(requete: Request, erreur: Exception) -> JSONResponse:
+    return JSONResponse({"error": "Erreur interne du serveur."}, status_code=500)
+
+
+class _CorsJSON(CORSMiddleware):
+    """Conserve les décisions CORS de Starlette avec un corps JSON."""
+
+    def preflight_response(self, request_headers: Headers) -> JSONResponse:
+        reponse = super().preflight_response(request_headers)
+        corps = {} if reponse.status_code == 200 else {"error": "Requête CORS non autorisée."}
+        entetes = dict(reponse.headers)
+        del entetes["content-length"]
+        del entetes["content-type"]
+        return JSONResponse(corps, reponse.status_code, headers=entetes)
+
+
+class _Interface:
+    """Les routes et la publication du verdict s'exécutent sur la boucle ASGI."""
+
+    def __init__(
+        self,
+        api_factory: Callable[[], SandboxClient],
+        observer_factory: Callable[[SandboxClient], SceneObserver],
+        verifier_factory: Callable[[], ResultVerifier],
+        model_factory: Callable[[], ToolCallingModel | None],
+    ):
+        self.api_factory = api_factory
+        self.observer_factory = observer_factory
+        self.verifier_factory = verifier_factory
+        self.model_factory = model_factory
+        self.robot = _RobotMission(api_factory)
+        self.agent = self._nouvel_agent()
+        self.compteur = 0
+        self.mission_id: str | None = None
+        self.scenario: str | None = None
+        self.seed: int | None = None
+        self.thread_mission: threading.Thread | None = None
+        self.erreur_mission: str | None = None
+        self.chargement = False
+        self.arrets_en_cours = 0
+        self.etat_arret: str | None = None
+
+    def _nouvel_agent(self) -> _AgentInterface:
+        return _AgentInterface(
+            self.robot, self.observer_factory(self.robot.api), self.verifier_factory()
+        )
+
+    def _reserver_robot(self) -> None:
+        self._publier_fin_mission()
+        if self.thread_mission is not None:
+            raise HTTPException(409, "Une mission est déjà en cours.")
+        if self.chargement or self.arrets_en_cours:
+            raise HTTPException(409, "Une opération sur le robot est déjà en cours.")
+
+    async def lire_etat(self, requete: Request) -> JSONResponse:
+        try:
+            since = int(requete.query_params.get("since", "0"))
+        except ValueError as exc:
+            raise HTTPException(400, "Le curseur since doit être un entier positif ou nul.") from exc
+        if since < 0:
+            raise HTTPException(400, "Le curseur since doit être un entier positif ou nul.")
+
+        self._publier_fin_mission()
+        en_mission = self.thread_mission is not None
+        agent = self.agent
+        scene, plan, resultat = agent.scene, agent.plan, agent.result
+        # Le thread de mission ajoute les lignes au journal. La copie donne un
+        # même instantané pour le calcul de next et le découpage de la réponse.
+        journal = agent.journal.copy()
+        en_mouvement = self.robot.en_mouvement
+        if en_mission:
+            etat_agent = "executing" if en_mouvement else "thinking"
+        elif resultat is None:
+            etat_agent = "idle"
+        else:
+            etat_agent = {
+                "success": "done",
+                "failure": "error",
+                "clarification_needed": "waiting_user",
+            }[resultat.status]
+
+        etat_robot = "error" if self.robot.erreur_mouvement else "idle"
+        if en_mouvement:
+            etat_robot = "moving"
+        if self.etat_arret is not None:
+            etat_robot = self.etat_arret
+
+        return JSONResponse({
+            "mission": {
+                "id": self.mission_id, "running": en_mission,
+                "scenario": self.scenario, "seed": self.seed,
+            },
+            "system": {
+                "agent": etat_agent, "robot": etat_robot,
+                "vision": "ready" if scene is not None else "unknown",
+            },
+            "scene": scene.model_dump(mode="json") if scene is not None else None,
+            "plan": plan.model_dump(mode="json") if plan is not None else None,
+            "result": resultat.model_dump(mode="json") if resultat is not None else None,
+            "journal": [ligne.to_dict() for ligne in journal[since:]],
+            "next": len(journal),
+        })
+
+    def _charger_scenario(self, scenario: str, seed: int) -> None:
+        if not self.robot.api.load_scenario(scenario, seed):
+            raise SandboxError("Chargement refusé par la sandbox.")
+        self.robot.move_pose(*SAFE_POSE)
+
+    async def charger_scenario(self, requete: Request) -> JSONResponse:
+        scenario = requete.path_params["id"]
+        if scenario not in SCENARIO_IDS:
+            raise HTTPException(400, "Le scénario doit être compris entre S1 et S9.")
+        seed = (await _lire_corps(requete)).get("seed")
+        if seed is not None and type(seed) is not int:
+            raise HTTPException(400, "La seed doit être un entier.")
+
+        self._reserver_robot()
+        etat_arret_precedent = self.etat_arret
+        self.etat_arret = None
+        self.robot.arret.clear()
+        self.robot.erreur_mouvement = False
+        self.chargement = True
+        try:
+            if seed is None:
+                seed = random.randint(0, 9999)
+            try:
+                await run_in_threadpool(self._charger_scenario, scenario, seed)
+                self.robot.verifier_arret()
+            except Exception as exc:
+                if etat_arret_precedent is not None and not self.robot.arret.is_set():
+                    self.robot.arret.set()
+                    self.etat_arret = etat_arret_precedent
+                raise HTTPException(502, "La sandbox n'a pas terminé le chargement du scénario.") from exc
+            self.agent = self._nouvel_agent()
+            self.scenario, self.seed = scenario, seed
+        finally:
+            self.chargement = False
+        return JSONResponse({"scenario": scenario, "seed": seed})
+
+    async def lancer_mission(self, requete: Request) -> JSONResponse:
+        return await self._demarrer(requete, "phrase", reponse=False)
+
+    async def repondre(self, requete: Request) -> JSONResponse:
+        return await self._demarrer(requete, "text", reponse=True)
+
+    async def _demarrer(self, requete: Request, champ: str, reponse: bool) -> JSONResponse:
+        phrase = (await _lire_corps(requete)).get(champ)
+        if not isinstance(phrase, str) or not phrase.strip():
+            message = "La réponse est vide." if reponse else "La consigne est vide."
+            raise HTTPException(400, message)
+        self._reserver_robot()
+        agent = self.agent
+        if reponse and (agent.result is None or agent.result.status != "clarification_needed"):
+            raise HTTPException(409, "Aucune question n'attend de réponse.")
+
+        agent.reponse = reponse
+        agent.scene = agent.plan = agent.plan_id = None
+        agent._plans.clear()
+        agent.result = None
+        agent.attempts = 0
+        self.compteur += 1
+        self.mission_id = f"m{self.compteur}"
+        self.erreur_mission = None
+        thread = threading.Thread(
+            target=self._executer_mission, args=(agent, phrase.strip()),
+            name=self.mission_id, daemon=True,
+        )
+        thread.start()
+        self.thread_mission = thread
+        return JSONResponse({"id": self.mission_id}, status_code=202)
+
+    def _executer_mission(self, agent: _AgentInterface, phrase: str) -> None:
+        try:
+            self.robot.verifier_arret()
+            if agent.reponse:
+                agent.process_instruction(phrase)
+            else:
+                self._executer_avec_repli(agent, phrase)
+        except Exception as exc:
+            self.erreur_mission = f"Échec de la mission. {str(exc) or type(exc).__name__}"
+
+    def _executer_avec_repli(self, agent: _AgentInterface, phrase: str) -> None:
+        nb_tours, attente = len(agent.memory.turns), agent.memory.pending
+        try:
+            modele_brut = self.model_factory()
+        except Exception as exc:
+            erreur_modele = exc
+        else:
+            modele = _ModeleSurveille(modele_brut, agent) if modele_brut is not None else None
+            try:
+                agent.run_agent(phrase, model=modele)
+            except OreusError as exc:
+                erreur_modele = exc
+            else:
+                erreur_modele = modele.erreur if modele is not None else None
+
+        if erreur_modele is not None:
+            self.robot.verifier_arret()
+            agent._log(
+                "repli_oreus", {}, result="Nouvel essai avec le traitement déterministe.",
+                error=str(erreur_modele),
+            )
+            # Le traitement déterministe réobserve et n'enregistre qu'une fois la consigne.
+            del agent.memory.turns[nb_tours:]
+            agent.memory.pending = attente
+            agent.scene = agent.plan = agent.plan_id = None
+            agent._plans.clear()
+            agent.process_instruction(phrase)
+
+    def _publier_fin_mission(self) -> None:
+        # Côté HTTP, on constate la fin du thread sans attendre ni prendre son verrou.
+        if self.thread_mission is None or self.thread_mission.is_alive():
+            return
+        agent = self.agent
+        interruption = self.robot.arret.is_set()
+        erreur = _MESSAGE_ARRET if interruption else self.erreur_mission
+        if erreur is not None:
+            agent._log("mission", {}, error=erreur)
+            if interruption or agent.result is None or agent.result.status != "failure":
+                agent.result = MissionResult(
+                    status="failure", attempts=agent.attempts, last_error=erreur, explanation=erreur
+                )
+        self.thread_mission = None
+
+    def _arreter_sandbox(self) -> None:
+        # SandboxClient.stop confirme par l'absence d'exception et renvoie None.
+        if self.api_factory().stop() is False:
+            raise SandboxError("Arrêt refusé par la sandbox.")
+
+    async def arreter(self, requete: Request) -> JSONResponse:
+        self._publier_fin_mission()
+        self.robot.arret.set()
+        self.arrets_en_cours += 1
+        try:
+            await run_in_threadpool(self._arreter_sandbox)
+        except Exception as exc:
+            if self.etat_arret != "stopped":
+                self.etat_arret = "error"
+            raise HTTPException(502, f"Arrêt d'urgence impossible. {exc}") from exc
+        finally:
+            self.arrets_en_cours -= 1
+        self.etat_arret = "stopped"
+        return JSONResponse({"stopped": True})
+
+
+def create_app(
+    api_factory: Callable[[], SandboxClient] = SandboxClient,
+    observer_factory: Callable[[SandboxClient], SceneObserver] = _creer_observateur,
+    verifier_factory: Callable[[], ResultVerifier] = _creer_verificateur,
+    model_factory: Callable[[], ToolCallingModel | None] = make_model,
+) -> Starlette:
+    """Construit le serveur avec des dépendances remplaçables pour les tests."""
+    interface = _Interface(api_factory, observer_factory, verifier_factory, model_factory)
+    origine_env = os.environ.get("UI_ALLOWED_ORIGINS")
+    origines = (
+        _ORIGINES if origine_env is None
+        else [origine.strip() for origine in origine_env.split(",") if origine.strip()]
+    )
+    app = Starlette(
+        routes=[
+            Route("/ui/state", interface.lire_etat, methods=["GET"]),
+            Route("/ui/scenario/{id}", interface.charger_scenario, methods=["POST"]),
+            Route("/ui/mission", interface.lancer_mission, methods=["POST"]),
+            Route("/ui/answer", interface.repondre, methods=["POST"]),
+            Route("/ui/stop", interface.arreter, methods=["POST"]),
+        ],
+        middleware=[
+            Middleware(
+                _CorsJSON, allow_origins=origines,
+                allow_methods=["GET", "POST", "OPTIONS"], allow_headers=["Content-Type"],
+            ),
+        ],
+        exception_handlers={HTTPException: _erreur_http, Exception: _erreur_interne},
+    )
+    app.router.redirect_slashes = False
+    return app
+
+
+def main() -> None:
+    """Démarre le serveur HTTP, sur l'interface de bouclage par défaut."""
+    import uvicorn
+
+    host = os.environ.get("UI_HOST", "127.0.0.1")
+    port = int(os.environ.get("UI_PORT", "8791"))
+    uvicorn.run(create_app(), host=host, port=port)
+
+
+if __name__ == "__main__":
+    main()
