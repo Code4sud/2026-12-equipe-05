@@ -203,3 +203,22 @@ def test_petit_cube_entre_les_doigts_au_dessus_de_la_table(mode_joints):
     bout, _ = forward(trajet[-1])
     assert -.020 < bout[2] < .005
     assert len(trajet) >= 3
+
+
+@pytest.mark.parametrize("x,y", [(.2526, .1917), (.2481, .0772), (.3685, -.0347)])
+def test_centre_des_doigts_au_niveau_de_la_face_superieure(mode_joints, x, y):
+    from robot.kinematics import vertical_path
+
+    scene = Scene.model_validate({"objects": [{
+        "id": "cube", "type": "cube", "color": "blue", "size": "small",
+        "position": {"x": x, "y": y, "z": .005},
+    }]})
+    goal = Instruction(action="pick_object", object=ObjectSelector(color="blue"))
+    plan = build_plan(goal, scene)
+    pick, = to_controller_steps(plan, scene)
+    path = vertical_path(pick["x"], pick["y"], settings.APPROACH_Z, pick["z"])
+    tip, rotation = forward(path[-1])
+    contact = tip + rotation[:, 2] * ((.005 - tip[2]) / rotation[2, 2])
+    assert np.linalg.norm(contact[:2] - [x, y]) < .001
+    assert scene.objects[0].position.x == x
+    assert scene.objects[0].position.y == y

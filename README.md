@@ -306,3 +306,14 @@ Le 17 décembre sur S1, les seeds 2 et 3 ont maintenu le cube à la levée
 avec une ouverture mesurée de 17,5° pour une consigne de fermeture à 0°.
 La seed 1 a glissé malgré cette hauteur. Le mode cartésien conserve son
 ancienne consigne de +35 mm pour le point piloté.
+
+**Compensation de l'inclinaison.** Sur S1 seed 1, avec les doigts centrés
+à leur extrémité, l'écart à l'approche était de 2 mm. À la fermeture,
+le cube a glissé de 26 mm et la pince s'est refermée à 1,4°. Le planificateur
+projette maintenant l'axe des doigts entre le dessus du petit cube mesuré
+et le bout de la pince. Il avance la pointe de la composante horizontale
+de cette projection, puis valide le trajet corrigé. Pour cette scène, 15 mm
+de hauteur et 25,25° d'inclinaison donnent 7,1 mm d'avance. La pince est
+restée à 17,5° avec le cube visible après la levée. L'écart à l'approche
+mesure toujours la distance entre la pointe et le centre du cube, avance
+comprise. Le survol sans contact vise le centre sans cette correction.

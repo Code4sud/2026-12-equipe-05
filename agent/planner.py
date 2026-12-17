@@ -49,7 +49,7 @@ from config.settings import (
     TOP_DOWN_MAX_RADIUS_M,
     TRAY_HALF_SIZE,
 )
-from robot.kinematics import vertical_path
+from robot.kinematics import forward, vertical_path
 from robot.safety import SafetyError, check_workspace
 
 PICK_ONLY_STEPS: tuple[PlanStep, ...] = (
@@ -386,6 +386,19 @@ def _drop_point(tray: Platform, occupied: list[tuple[float, float]]) -> tuple[fl
 def _pick_action(obj: SceneObject) -> PlanAction:
     x, y = _xy(obj)
     grasp_z = _grasp_z(obj)
+    if (settings.GRASP_MODE == "joints" and obj.type == "cube" and obj.size == "small"
+            and obj.position.z is not None and grasp_z < obj.position.z <= settings.PLACED_TOP_Z_MAX):
+        # La pince inclinée recule vers la base entre sa pointe et le haut
+        # du cube. Avancer la pointe pour centrer les doigts à cette hauteur.
+        try:
+            path = vertical_path(x, y, APPROACH_Z, grasp_z, yaw_deg=obj.yaw_deg)
+        except SafetyError as exc:
+            raise ReachError(f"cube hors de portée ({obj.id}) : {exc}") from exc
+        _, rotation = forward(path[-1])
+        direction = rotation[:, 2]
+        avance = (obj.position.z - grasp_z) / -direction[2]
+        x += float(avance * direction[0])
+        y += float(avance * direction[1])
     return PlanAction(
         object_id=obj.id,
         steps=list(PICK_ONLY_STEPS),
