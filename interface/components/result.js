@@ -8,9 +8,13 @@ const RESULT_TITLES = {
 
 // Affiche un MissionResult.
 export function setResult(result) {
+  if (!result || !Object.hasOwn(RESULT_TITLES, result.status)) {
+    resetResult();
+    return;
+  }
   const box = $("#mission-result");
   let title = RESULT_TITLES[result.status];
-  if (result.attempts) {
+  if (Number.isSafeInteger(result.attempts) && result.attempts > 0) {
     title += ` · ${result.attempts} tentative${result.attempts > 1 ? "s" : ""}`;
   }
 

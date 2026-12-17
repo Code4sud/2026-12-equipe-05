@@ -42,9 +42,18 @@ const SYSTEM_BADGES = {
       unknown: { label: "Inconnue", tone: null },
     },
   },
+  backend: {
+    title: "Backend",
+    states: {
+      ok: { label: "Connecté", tone: "ok" },
+      error: { label: "Injoignable", tone: "error" },
+      unknown: { label: "Inconnu", tone: null },
+      off: { label: "Non branché", tone: null },
+    },
+  },
 };
 
-const system = { agent: "idle", robot: "unknown", vision: "unknown", sandbox: "unknown" };
+const system = { agent: "idle", robot: "unknown", vision: "unknown", sandbox: "unknown", backend: "off" };
 
 function statusPill(key) {
   const badge = SYSTEM_BADGES[key];
@@ -62,13 +71,13 @@ function renderSystem() {
   $("#system-status").innerHTML = Object.keys(SYSTEM_BADGES).map(statusPill).join("");
 }
 
-// changes : { agent, robot, vision, sandbox } (clés de SYSTEM_BADGES)
+// changes : { agent, robot, vision, sandbox, backend } (clés de SYSTEM_BADGES)
 export function setSystem(changes) {
   Object.assign(system, changes);
   renderSystem();
 }
 
-// id : "sandbox" ; status : ok | error | unknown
+// id : sandbox | backend ; status : ok | error | unknown | off
 export function setConnection(id, status) {
   setSystem({ [id]: status });
 }

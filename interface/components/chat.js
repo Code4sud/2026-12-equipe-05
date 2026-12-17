@@ -1,9 +1,9 @@
 import { $, currentTime, escapeHtml, scrollToBottom } from "../utils.js";
+import { setClarificationEnCours } from "../demo.js";
 import { previewChoice } from "./scene.js";
 import { setResult, resetResult } from "./result.js";
 import { setSystem } from "./system.js";
 
-const scenarioSelect = $("#scenario-select");
 const chatInput = $("#chat-text");
 const instructionPlaceholder = chatInput.placeholder;
 
@@ -76,8 +76,7 @@ function renderChoices(options) {
 
 export function awaitClarification(question, onAnswer, options = []) {
   resolveClarification();
-  scenarioSelect.disabled = true;
-  $("#demo-btn").disabled = true;
+  setClarificationEnCours(true);
   chatInput.value = "";
   chatInput.placeholder = options.length ? "Ou écrivez votre réponse…" : "Répondre à la question…";
   const choices = options.length ? renderChoices(options) : null;
@@ -99,8 +98,7 @@ export function resolveClarification() {
   previewChoice(null);
   chatInput.value = "";
   clarification = null;
-  scenarioSelect.disabled = false;
-  $("#demo-btn").disabled = false;
+  setClarificationEnCours(false);
   chatInput.placeholder = instructionPlaceholder;
   resetResult();
   setSystem({ agent: "thinking" });

@@ -1,6 +1,7 @@
 import { setDepth } from "./components/depth.js";
 import { $ } from "./utils.js";
-import { initDemo, setMission, stopDemo } from "./demo.js";
+import { creerBackend, lireBaseAgent } from "./backend.js";
+import { initDemo, setMission, stopDemo, setActiviteBackend } from "./demo.js";
 import { addMessage, awaitClarification, resolveClarification, resetChat } from "./components/chat.js";
 import { logEvent, resetJournal } from "./components/journal.js";
 import { setJoints } from "./components/joints.js";
@@ -11,12 +12,22 @@ import {
 } from "./components/scene.js";
 import { setSystem, setConnection } from "./components/system.js";
 
-function reset() {
-  resetChat();
+function resetPanels() {
   resetScene();
   resetPlan();
   resetJournal();
   resetResult();
+}
+
+function resetMission() {
+  stopDemo();
+  resolveClarification();
+  resetPanels();
+}
+
+function reset() {
+  resetChat();
+  resetPanels();
   setSystem({ agent: "idle", vision: "unknown" });
 }
 
@@ -48,9 +59,13 @@ const ui = {
   setJoints,
   setResult,
   setMission,
+  setActiviteBackend,
   reset,
+  resetMission,
 };
 window.AgentUI = ui;
+const backend = creerBackend(lireBaseAgent(location.search, window.AGENT_API_URL), ui);
+window.AgentBackend = backend;
 
 $("#estop-btn").addEventListener("click", () => {
   stopDemo();
@@ -62,5 +77,6 @@ $("#estop-btn").addEventListener("click", () => {
 });
 
 reset();
-initDemo(ui);
+initDemo(ui, backend);
 addMessage("system", "Choisissez S1, S3 ou S9, puis « Rejouer une démo ». Par défaut, la démo joue S3.");
+backend.start();

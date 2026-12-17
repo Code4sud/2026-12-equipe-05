@@ -5,6 +5,27 @@ const { MOCK } = window;
 
 const scenarioSelect = $("#scenario-select");
 const chatInput = $("#chat-text");
+const demoButton = $("#demo-btn");
+
+let missionEnCours = false;
+let questionBackend = false;
+let clarificationEnCours = false;
+
+function actualiserCommandes() {
+  scenarioSelect.disabled = clarificationEnCours || questionBackend;
+  demoButton.disabled = missionEnCours || scenarioSelect.disabled;
+}
+
+export function setActiviteBackend(mission, question) {
+  missionEnCours = mission;
+  questionBackend = question;
+  actualiserCommandes();
+}
+
+export function setClarificationEnCours(enCours) {
+  clarificationEnCours = enCours;
+  actualiserCommandes();
+}
 
 function findScenario(id) {
   return MOCK.SCENARIOS.find((scenario) => scenario.id === id);
@@ -29,7 +50,7 @@ function playDemo(steps) {
   demoTimers = steps.map(([delayMs, run]) => setTimeout(run, delayMs));
 }
 
-export function initDemo(ui) {
+export function initDemo(ui, backend) {
   ui.setJoints(MOCK.JOINTS, MOCK.HOME_Z);
   const scenarioOptions = MOCK.SCENARIOS.map(
     (scenario) => `<option value="${scenario.id}">${escapeHtml(scenario.label)}</option>`
@@ -50,7 +71,8 @@ export function initDemo(ui) {
     chatInput.focus();
   });
 
-  $("#demo-btn").addEventListener("click", () => {
+  demoButton.addEventListener("click", () => {
+    if (backend.base) backend.afficherDemo();
     chatInput.value = "";
     playDemo(MOCK.DEMO(ui, scenarioSelect.value, playDemo));
   });

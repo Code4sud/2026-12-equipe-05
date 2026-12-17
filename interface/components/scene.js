@@ -34,7 +34,8 @@ function formatPosition(position) {
 
 export function previewChoice(objectId) {
   document.querySelectorAll(".det-object").forEach((box) => {
-    box.classList.toggle("is-preview", Boolean(objectId) && box.dataset.objectId === objectId);
+    const object = state.scene?.objects[Number(box.dataset.objectIndex)];
+    box.classList.toggle("is-preview", Boolean(objectId) && object?.id === objectId);
   });
 }
 
@@ -55,13 +56,13 @@ export function moveHighlight(pixel, duration) {
   box.style.top = `${(pixel.v / simulationImage.height) * 100}%`;
 }
 
-function detectionBox(item, sizePercent, kind) {
+function detectionBox(item, sizePercent, kind, index) {
   if (!item.pixel) return "";
 
   const image = simulated ? simulationImage : topImage;
   const left = (item.pixel.u / image.width) * 100;
   const top = (item.pixel.v / image.height) * 100;
-  const color = COLORS[item.color] || UNKNOWN_COLOR;
+  const color = detectionColor(item.color);
   const isPlatform = kind === "platform";
   let label = isPlatform ? item.id.replace("platform_", "plateau ") : item.id;
   if (simulated) label = isPlatform ? describePlatform(item.id) : `cube ${COLOR_FR[item.color]}`;
@@ -78,7 +79,7 @@ function detectionBox(item, sizePercent, kind) {
   ].join("; ");
 
   return `
-    <div class="${classes.join(" ")}" data-object-id="${escapeHtml(item.id)}" style="${style}">
+    <div class="${classes.join(" ")}" data-object-index="${index}" style="${style}">
       <span><b>${escapeHtml(label)}</b></span>
     </div>`;
 }
@@ -91,16 +92,20 @@ function renderOverlay() {
   }
 
   const platformBoxes = state.scene.platforms
-    .map((platform) => detectionBox(platform, 15, "platform"));
+    .map((platform, index) => detectionBox(platform, 15, "platform", index));
 
   const objectBoxes = state.scene.objects
-    .map((object) => detectionBox(object, object.size === "large" ? 7 : 5, "object"));
+    .map((object, index) => detectionBox(object, object.size === "large" ? 7 : 5, "object", index));
 
   overlay.innerHTML = [...platformBoxes, ...objectBoxes].join("");
 }
 
+function detectionColor(color) {
+  return Object.hasOwn(COLORS, color) ? COLORS[color] : UNKNOWN_COLOR;
+}
+
 function sceneObjectRow(object) {
-  const color = COLORS[object.color] || UNKNOWN_COLOR;
+  const color = detectionColor(object.color);
   const shape = object.type === "ball" ? "border-radius: 50%;" : "";
 
   return `
@@ -112,7 +117,7 @@ function sceneObjectRow(object) {
 }
 
 function scenePlatformRow(platform) {
-  const color = COLORS[platform.color] || UNKNOWN_COLOR;
+  const color = detectionColor(platform.color);
 
   return `
     <li>
@@ -140,7 +145,7 @@ export function setScene(scene) {
   state.scene = scene;
   renderOverlay();
   renderSceneList();
-  setSystem({ vision: "ready" });
+  setSystem({ vision: scene ? "ready" : "unknown" });
 }
 
 // Met un objet en évidence sur l'image (celui que le robot manipule).
