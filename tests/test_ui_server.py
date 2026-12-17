@@ -421,3 +421,31 @@ def test_cors_peut_etre_surcharge(monkeypatch):
     with client:
         assert client.get("/ui/state", headers={"Origin": origine}).headers["access-control-allow-origin"] == origine
         assert "access-control-allow-origin" not in client.get("/ui/state", headers={"Origin": ORIGINE}).headers
+
+
+def test_profondeur_relayee_avec_cors_par_un_client_a_part():
+    client, fabrique = _client()
+    with client:
+        reponse = client.get("/ui/depth", headers={"Origin": ORIGINE})
+        assert reponse.status_code == 200
+        assert reponse.headers["content-type"] == "image/png"
+        assert reponse.headers["cache-control"] == "no-store"
+        assert reponse.headers["access-control-allow-origin"] == ORIGINE
+        assert reponse.content == (IMAGES / "S1_depth.png").read_bytes()
+
+        # L'arrêt d'urgence bloque le client de mission, pas la profondeur.
+        assert client.post("/ui/stop").status_code == 200
+        assert client.get("/ui/depth").status_code == 200
+        mission, images = fabrique.clients[0], fabrique.clients[1]
+        assert mission.appels == []
+        assert images.appels == [("get_image", "top_depth")] * 2
+
+
+def test_profondeur_indisponible_renvoie_502(monkeypatch):
+    def refuser(self, vue):
+        raise SandboxError("caméra muette")
+
+    monkeypatch.setattr(FauxClient, "get_image", refuser)
+    client, _ = _client()
+    with client:
+        _verifier_erreur(client.get("/ui/depth"), 502)

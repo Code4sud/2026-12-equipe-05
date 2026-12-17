@@ -10,6 +10,10 @@ chargement de scénario recrée l'agent et remet le journal à zéro : le
 client réinitialise son curseur quand next < since.
 POST /ui/scenario/{id} charge une scène, POST /ui/mission et /ui/answer
 lancent une mission en arrière-plan, POST /ui/stop demande l'arrêt.
+GET /ui/depth renvoie tel quel le PNG 16 bits de la profondeur, avec CORS :
+la sandbox n'envoie pas cet en-tête, et la page doit lire les octets pour
+garder les millimètres. Un client à part le récupère, si bien que la
+profondeur reste visible pendant une mission et après un arrêt d'urgence.
 
 L'agent est ``idle`` sans résultat, ``thinking`` pendant une mission et
 ``executing`` pendant une commande de mouvement. Le résultat final donne
@@ -35,7 +39,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from agent.agent import Agent, FallbackToolModel, ToolCall, ToolCallingModel
@@ -277,6 +281,8 @@ class _Interface:
         self.chargement = False
         self.arrets_en_cours = 0
         self.etat_arret: str | None = None
+        # Créé à la première image : il ne passe ni par le contrôle d'arrêt de la mission ni par son verrou.
+        self.api_images: SandboxClient | None = None
 
     def _nouvel_agent(self) -> _AgentInterface:
         return _AgentInterface(
@@ -480,6 +486,18 @@ class _Interface:
         self.etat_arret = "stopped"
         return JSONResponse({"stopped": True})
 
+    def _lire_profondeur(self) -> bytes:
+        if self.api_images is None:
+            self.api_images = self.api_factory()
+        return self.api_images.get_image("top_depth")
+
+    async def lire_profondeur(self, requete: Request) -> Response:
+        try:
+            png = await run_in_threadpool(self._lire_profondeur)
+        except Exception as exc:
+            raise HTTPException(502, f"Profondeur indisponible. {exc}") from exc
+        return Response(png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
 
 def create_app(
     api_factory: Callable[[], SandboxClient] = SandboxClient,
@@ -501,6 +519,7 @@ def create_app(
             Route("/ui/mission", interface.lancer_mission, methods=["POST"]),
             Route("/ui/answer", interface.repondre, methods=["POST"]),
             Route("/ui/stop", interface.arreter, methods=["POST"]),
+            Route("/ui/depth", interface.lire_profondeur, methods=["GET"]),
         ],
         middleware=[
             Middleware(

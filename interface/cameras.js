@@ -5,24 +5,25 @@
    L'API renvoie une image PNG fixe par requête : on la redemande en boucle,
    une requête à la fois par caméra, au plus toutes les INTERVAL_MS.
 
-   Profondeur (/image/top/depth) : PNG 16 bits en mm, sans en-tête CORS côté
-   sandbox. On passe par le relais local interface/depth_proxy.py
-   (?depth_proxy=http://127.0.0.1:8790 ou window.DEPTH_PROXY_URL), puis
-   png16.js décode les millimètres pour AgentUI.setDepth. */
+   Profondeur : PNG 16 bits en mm, sans en-tête CORS côté sandbox. Le
+   backend agent (agent/ui_server.py) le relaie avec CORS sur /ui/depth,
+   à l'adresse de ?agent= ou window.AGENT_API_URL, puis png16.js décode
+   les millimètres pour AgentUI.setDepth. */
 
+import { lireBaseAgent } from "./backend.js";
 import { decodeDepthPng } from "./png16.js";
 
 (() => {
   const params = new URLSearchParams(location.search);
   const cleanUrl = (value) => (value || "").trim().replace(/\/$/, "");
   const BASE = cleanUrl(params.get("sandbox") || window.SANDBOX_API_URL);
-  const DEPTH_BASE = cleanUrl(params.get("depth_proxy") || window.DEPTH_PROXY_URL);
+  const DEPTH_BASE = lireBaseAgent(location.search, window.AGENT_API_URL);
   const INTERVAL_MS = Number(params.get("cam_ms")) || 500;
   const FAILS_BEFORE_ERROR = 3;
 
   const ROUTES = {
     top_rgb: "/image/top/rgb",
-    top_depth: "/image/top/depth",
+    top_depth: "/ui/depth", // sur le backend agent, pas sur la sandbox
     gripper_rgb: "/image/gripper/rgb",
   };
 
@@ -40,10 +41,10 @@ import { decodeDepthPng } from "./png16.js";
     });
   }
 
-  // Profondeur : octets du PNG lus via le relais, puis décodés en millimètres.
+  // Profondeur : octets du PNG lus via le backend, puis décodés en millimètres.
   async function loadDepth(feed, url, isCurrent) {
     const response = await fetch(url, { cache: "no-store" });
-    if (!response.ok) throw new Error(`relais profondeur : HTTP ${response.status}`);
+    if (!response.ok) throw new Error(`profondeur via le backend : HTTP ${response.status}`);
     const frame = await decodeDepthPng(await response.arrayBuffer());
     if (isCurrent()) ui.setDepth(frame);
   }
@@ -58,7 +59,7 @@ import { decodeDepthPng } from "./png16.js";
   if (DEPTH_BASE) {
     feeds.push({ cam: "depth", base: DEPTH_BASE, route: ROUTES.top_depth, load: loadDepth });
   } else {
-    document.querySelector('[data-cam="depth"] .camera-empty').textContent = "Relais profondeur non configuré";
+    document.querySelector('[data-cam="depth"] .camera-empty').textContent = "Backend agent non branché";
   }
   // run : numéro de boucle. Une image arrivée après stop/start est ignorée.
   feeds.forEach((feed) => Object.assign(feed, { timer: null, failures: 0, run: 0 }));

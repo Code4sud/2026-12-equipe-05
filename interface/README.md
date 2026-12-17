@@ -41,17 +41,13 @@ Les commandes et les vérifications sont simulées, sans appel au robot. Les flu
 
 ### Profondeur
 
-La sandbox n'envoie pas d'en-tête CORS : la page peut afficher ses images, mais pas lire les octets du PNG 16 bits de `/image/top/depth`, et le navigateur le réduirait à 8 bits de toute façon. Un relais local ajoute les en-têtes, puis `png16.js` décode les millimètres dans la page.
+La sandbox n'envoie pas d'en-tête CORS : la page peut afficher ses images, mais pas lire les octets du PNG 16 bits de `/image/top/depth`, et le navigateur le réduirait à 8 bits de toute façon. Le backend agent (`agent/ui_server.py`, voir « Backend ») le relaie tel quel sur `GET /ui/depth` avec les en-têtes CORS, puis `png16.js` décode les millimètres dans la page.
 
-```bash
-python3 interface/depth_proxy.py   # depuis la racine du dépôt, bibliothèque standard seulement
-```
-
-- Le relais lit l'adresse de la sandbox dans `config.local.js` (ou `--sandbox http://hote:port`, ou `$SANDBOX_API_URL`). Il écoute sur `http://127.0.0.1:8790` (`--port` pour changer) et ne relaie que `/image/top/depth`.
-- Côté page : `window.DEPTH_PROXY_URL` dans `config.local.js`, ou `?depth_proxy=http://127.0.0.1:8790`, prioritaire. Sans adresse, la vue affiche « Relais profondeur non configuré ». Relais arrêté : la pastille de la vue passe au rouge, les autres caméras continuent.
+- La vue lit `/ui/depth` à l'adresse du backend (`window.AGENT_API_URL` ou `?agent=`). Sans adresse, elle affiche « Backend agent non branché ». Backend arrêté : la pastille de la vue passe au rouge, les autres caméras continuent.
+- La profondeur passe par un client à part : elle reste visible pendant une mission et après un arrêt d'urgence.
 - Depuis GitHub Pages, Chrome peut demander une fois l'autorisation d'accéder au réseau local : accepter.
 - La légende suit les distances minimale et maximale de chaque image ; le zéro indique une mesure absente. Survoler la carte pour lire la distance.
-- Sans relais, un autre code peut toujours fournir l'image avec `AgentUI.setDepth({ width, height, data })` (`Uint16Array` en millimètres, ligne par ligne), ou `AgentUI.setDepth(null)` pour revenir à l'attente.
+- Sans backend, un autre code peut toujours fournir l'image avec `AgentUI.setDepth({ width, height, data })` (`Uint16Array` en millimètres, ligne par ligne), ou `AgentUI.setDepth(null)` pour revenir à l'attente.
 
 ## Dictée
 
@@ -91,6 +87,7 @@ Choisir un scénario pré-remplit la consigne. Pour charger le scénario dans la
 | `POST /ui/answer` | Répond à la question de l'agent avec `{ "text": "…" }`. |
 | `POST /ui/scenario/{id}` | Charge un scénario de S1 à S9, avec `{ "seed": 4 }` ou `{}` pour une seed tirée par le serveur. |
 | `POST /ui/stop` | Demande l'arrêt d'urgence et attend `{ "stopped": true }`. |
+| `GET /ui/depth` | Lit le PNG 16 bits de la caméra de profondeur (voir « Profondeur »). |
 
 L'interface attend 500 ms entre deux lectures d'état et affiche le backend comme injoignable après trois échecs consécutifs. Au rechargement de la page, elle relit le journal depuis le début. Une nouvelle mission réelle interrompt la démo et remet à zéro les panneaux de suivi en conservant la conversation.
 
