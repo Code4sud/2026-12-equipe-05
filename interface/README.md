@@ -8,6 +8,15 @@ python3 -m http.server 8765   # depuis la racine du dépôt
 
 Puis ouvrir http://127.0.0.1:8765.
 
+Pour la démo avec le backend (macOS), une seule commande coupe les serveurs restés ouverts (ports 8765, 8791 et 8790), ouvre deux fenêtres Terminal (backend agent et page) puis la page dans le navigateur :
+
+```bash
+interface/lancer_demo.sh               # Oreus chargé depuis les variables OREUS_* de .env
+interface/lancer_demo.sh --sans-oreus  # agent déterministe uniquement
+```
+
+Seules les variables `OREUS_*` de `.env` sont lues, sans être affichées. `window.AGENT_API_URL` doit être renseigné dans `config.local.js` (voir « Backend »).
+
 ## Organisation des modules
 
 Les modules ES natifs nécessitent un serveur HTTP en local. Ouvrir directement la page en `file://` peut bloquer leur chargement.
