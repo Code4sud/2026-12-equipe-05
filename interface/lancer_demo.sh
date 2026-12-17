@@ -113,4 +113,12 @@ attendre() {
 
 attendre "http://127.0.0.1:$PORT_BACKEND/ui/state" "Backend agent"
 attendre "http://127.0.0.1:$PORT_PAGE/" "Page"
-open "http://127.0.0.1:$PORT_PAGE/"
+
+# Chrome de préférence : la dictée l'exige, et Firefox en DNS over HTTPS ne
+# résout pas les noms Tailscale (*.ts.net) des caméras de la sandbox.
+if [[ -d "/Applications/Google Chrome.app" ]]; then
+  open -a "Google Chrome" "http://127.0.0.1:$PORT_PAGE/"
+else
+  echo "Chrome introuvable : ouverture dans le navigateur par défaut." >&2
+  open "http://127.0.0.1:$PORT_PAGE/"
+fi
