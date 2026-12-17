@@ -71,11 +71,17 @@ def test_round_trip(calibration):
         assert pixel_to_robot_at_height(u, v, point[2], calibration) == pytest.approx(point, abs=1e-9)
 
 
-def test_base_link_projects_onto_the_robot_base(calibration):
-    # Contrôle indépendant du fit : l'axe du moteur de base est vu vers (638, 635).
-    # 15 px ≈ 1,5 cm à cette distance.
-    u, v, _ = robot_to_pixel(0.0, 0.0, 0.0, calibration)
-    assert abs(u - 638) < 15 and abs(v - 635) < 15
+def test_projection_du_doigt_sur_les_poses_lointaines(calibration):
+    from robot.kinematics import forward
+
+    points = []
+    for row in json.loads(POINTS.with_name("doigt.json").read_text())["points"]:
+        p, _ = forward(row["joints"], frame="sandbox")
+        assert p == pytest.approx(row["pose"], abs=1e-6)
+        assert np.linalg.norm(np.array(robot_to_pixel(*p, calibration)[:2]) - row["tip_pixel"]) < 2
+        points.append(CalibrationPoint(*row["tip_pixel"], *p))
+    erreurs = held_out_errors(points, calibration.intrinsics, .989, (0., 0.))
+    assert max(erreurs) < .0016
 
 
 def test_recorded_points_are_not_collinear():
@@ -86,7 +92,8 @@ def test_recorded_points_are_not_collinear():
     assert np.linalg.svd(centered, compute_uv=False)[-1] > 0.02
 
 
-def test_recorded_points_within_two_centimeters(calibration):
+def test_recorded_points_within_two_centimeters(mode_pose):
+    calibration = load_calibration()
     data, points = recorded()
     fit = fit_calibration(points, calibration.intrinsics, data["table_depth_m"] + data["table_z_m"])
     assert fit.max_error_m < 0.02

@@ -165,17 +165,16 @@ Chaîne de calibration : `pixel (u, v) → profondeur → point caméra → base
 
 - La caméra est à la verticale : la table donne 1009 mm sur toute l'image. Elle est à z = 0,989 m (1,009 − 0,02).
 - Focale f = 945 px, mesurée sur ~80 cubes (côté en pixels × profondeur / hauteur).
-- Axes : vers le haut de l'image = +x, vers la gauche = +y. Rotation résiduelle −2,5°, axe optique en (0,278 ; −0,004).
-- 7 poses du bras, non alignées (x = 0,16 et 0,22 m ; y de −0,12 à +0,12 m) : **compter 1 à 2 cm d'erreur**. Sur des points tenus à l'écart du réglage : 1,07 cm au pire en retirant un point à la fois, 1,2 à 1,9 cm en prédisant l'après-midi avec le matin. Les 0,85 cm mesurés sur les points du réglage sont optimistes. Contrôle indépendant : `base_link` se projette en (648, 625), à ~1 cm de l'axe du moteur de base vu dans l'image.
-- Le yaw de −2,5° est incertain : yaw = 0 donne 1,16 cm d'erreur max, à peine plus, et déplace le cube de S6 en (396, 404) de 2,2 cm. Aucune pose n'est mesurée au-delà de x = 0,22 m, alors que des objets sont vers 0,42 m. À refaire avec des poses plus lointaines : `capture` va maintenant jusqu'à x = 0,34 m.
-- Limite : le bout des mâchoires n'est qu'un repère du point piloté. À pose égale, il bouge de ~17 px selon l'inclinaison de la pince. Les poses où la pince pointe vers le bas sont exclues (pointe invisible).
-- Protocole reproductible : `python scripts/calibrate.py capture <dossier>`, noter le pixel du bout des mâchoires, puis `python scripts/calibrate.py fit <dossier>/points.json --write`. `capture` refuse un dossier déjà rempli, `fit` refuse des points confondus ou alignés.
+- Axes de la vue du dessus, vers le haut = +x et vers la gauche = +y.
+- En mode `joints`, quatre images du doigt fixe à pince fermée, aux positions mesurées jusqu’à x = 0,404 m et |y| = 0,301 m, donnent un yaw de −0,2° et un axe optique en (0,2603 ; −0,0020) m. La pose du doigt est calculée par `forward(joints, frame="sandbox")` après stabilisation. La pointe est relevée sur la silhouette, pince horizontale. Résidu maximal de 1,13 mm sur les quatre poses et 1,50 mm en retirant chaque pose à tour de rôle. Ces valeurs ne mesurent pas la précision de la prise en mouvement.
+- Pour refaire le calcul, lancer `python scripts/calibrate.py fit tests/fixtures/calibration/doigt.json`. Le champ `frame: sandbox` impose un recul nul lors de cet ajustement. Ajouter `--write` pour enregistrer les extrinsèques.
+- Le mode `pose` garde son réglage conjoint historique de recul et de projection dans `pose_extrinsics` (yaw −2,5°, axe en (0,2778 ; −0,0039) m). Les sept poses à x ≤ 0,22 m donnaient jusqu’à 1,07 cm d’erreur en validation croisée. Pour cette méthode, lancer `python scripts/calibrate.py capture <dossier>`, relever les pixels puis `python scripts/calibrate.py fit <dossier>/points.json --write`.
 
 À savoir pour le pick and place :
 
 - `execute_pick()` et `execute_place()` attendent les coordonnées du bout des mâchoires en mode `joints` et celles du point piloté en mode `pose`. Le recul de 10,75 cm a été calibré pour la pince à peu près horizontale.
 - Pour les mêmes angles au repos, `/kinematics/forward` et `/state/robot` renvoient des repères dont les positions diffèrent de 9,4 cm en x.
-- `/state/robot` tombe régulièrement en erreur 500 ; recharger un scénario le relance pour un temps. Pas encore de point à x = 0,28 m pour cette raison.
+- `/state/robot` tombe régulièrement en erreur 500. En cas d’erreurs répétées, réinitialiser la sandbox puis recharger le scénario.
 
 ### Portée horizontale pour les saisies et dépôts
 

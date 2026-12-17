@@ -234,7 +234,8 @@ def fit_calibration(
 
 
 def held_out_errors(
-    points: Sequence[CalibrationPoint], intrinsics: Intrinsics, camera_z: float
+    points: Sequence[CalibrationPoint], intrinsics: Intrinsics, camera_z: float,
+    tip_offset_range_m: tuple[float, float] = (0.0, 0.15),
 ) -> list[float | None]:
     """Erreur (m) de chaque point prédit par un ajustement fait sans lui.
 
@@ -244,7 +245,8 @@ def held_out_errors(
     errors: list[float | None] = []
     for i, point in enumerate(points):
         try:
-            fit = fit_calibration([*points[:i], *points[i + 1 :]], intrinsics, camera_z)
+            fit = fit_calibration([*points[:i], *points[i + 1 :]], intrinsics, camera_z,
+                                  tip_offset_range_m=tip_offset_range_m)
         except ValueError:
             errors.append(None)
             continue
@@ -278,4 +280,11 @@ def calibration_from_dict(data: dict) -> Calibration:
 def load_calibration(path: str | Path | None = None) -> Calibration:
     """Charge ``config/calibration.json`` (ou le chemin donné)."""
     with open(path or DEFAULT_PATH, encoding="utf-8") as fh:
-        return calibration_from_dict(json.load(fh))
+        data = json.load(fh)
+    if path is None and "pose_extrinsics" in data:
+        from config import settings
+
+        # Le recul cartésien historique et ses extrinsèques ont été ajustés ensemble.
+        if settings.GRASP_MODE == "pose":
+            data["extrinsics"] = data["pose_extrinsics"]
+    return calibration_from_dict(data)
