@@ -177,9 +177,9 @@ def validate_plan(plan: Plan, scene: Scene) -> Plan:
         for waypoint in action.waypoints:
             p = waypoint.position
             try:
-                check_workspace(p.x, p.y, p.z)
-                if waypoint.label != "repli":  # déjà un point piloté
-                    check_workspace(*_driven_point(p.x, p.y), p.z)
+                # Le volume borne le point piloté ; le bout des mâchoires va plus loin.
+                x, y = (p.x, p.y) if waypoint.label == "repli" else _driven_point(p.x, p.y)
+                check_workspace(x, y, p.z)
             except SafetyError as exc:
                 raise PlanningError(f"{action.object_id}, {waypoint.label} : {exc}") from exc
 

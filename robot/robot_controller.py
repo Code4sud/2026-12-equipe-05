@@ -4,8 +4,9 @@ Transforme un plan en primitives robot déjà bornées : chaque cible passe par
 les garde-fous de robot.safety avant d'atteindre le client HTTP de l'issue #3.
 
 Séquences de base :
-- execute_pick  : approche -> descente -> fermeture pince -> remontée
+- execute_pick  : approche -> ouverture pince -> descente -> fermeture pince -> remontée
 - execute_place : approche -> descente -> ouverture pince -> repli sûr
+- clear_view    : repli sûr -> rotation de la base, hors du champ de la caméra
 
 Sur tout échec (Mouvement MoveIt failed, timeout, robot injoignable), le
 contrôleur appelle stop() et remonte l'erreur : le plan s'arrête là plutôt
@@ -23,6 +24,7 @@ from config.settings import (
     GRIPPER_GRASP,
     GRIPPER_OPEN,
     MAX_PLAN_STEPS,
+    OBSERVE_PAN_DEG,
     PLACE_Z,
     SAFE_POSE,
 )
@@ -116,6 +118,8 @@ def execute_pick(
         trace.append({"action": name, "detail": detail})
 
     step("approach", f"({x:.3f}, {y:.3f}, {approach_z:.3f})", _move, api, x, y, approach_z)
+    # La pince peut être fermée : valeur par défaut, ou saisie interrompue.
+    step("open", f"pince {GRIPPER_OPEN:.1f}°", _gripper, api, GRIPPER_OPEN)
     step("lower", f"({x:.3f}, {y:.3f}, {z:.3f})", _move, api, x, y, z)
     step("close", f"pince {GRIPPER_GRASP:.1f}°", _gripper, api, GRIPPER_GRASP)
     step("lift", f"({x:.3f}, {y:.3f}, {approach_z:.3f})", _move, api, x, y, approach_z)
@@ -144,6 +148,14 @@ def execute_place(
     sx, sy, sz = (float(v) for v in safe_pose)
     step("retract", f"({sx:.3f}, {sy:.3f}, {sz:.3f})", _move, api, sx, sy, sz)
     return trace
+
+
+def clear_view(api: SandboxClient) -> None:
+    """Sort le bras de l'image du dessus : il remonte, puis tourne sur le côté."""
+    x, y, z = (float(v) for v in SAFE_POSE)
+    _run(api, _move, api, x, y, z)
+    check_limits({"shoulder_pan": OBSERVE_PAN_DEG})
+    _run(api, lambda: api.move_joints(shoulder_pan=OBSERVE_PAN_DEG))
 
 
 # --- exécution d'un plan -----------------------------------------------------
