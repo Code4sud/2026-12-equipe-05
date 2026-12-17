@@ -102,3 +102,24 @@ def test_opening_that_stops_halfway_raises():
     api = FakeSandbox(start=17.0, trajectory=[30.0, 40.0] + [40.0] * 10)
     with pytest.raises(MotionFailedError, match="40.0 degrés"):
         api.move_gripper(60.0)
+
+
+@pytest.mark.parametrize(
+    ("body", "expected"),
+    [
+        ({"seed": 42}, True),  # réponse actuelle de la sandbox, sans champ success
+        ({"success": True}, True),
+        ({"success": False}, False),
+        ({"sucess": False}, False),  # ancienne faute côté serveur
+    ],
+)
+def test_load_scenario_reads_the_sandbox_reply(body, expected):
+    class Sandbox(SandboxClient):
+        def _request(self, method, path, **kwargs):
+            class Response:
+                def json(self):
+                    return body
+
+            return Response()
+
+    assert Sandbox().load_scenario("S1", 42) is expected

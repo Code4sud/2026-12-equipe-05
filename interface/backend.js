@@ -1,6 +1,11 @@
 // Client HTTP de l'agent. Le journal est lu par index et les interrogations se succèdent.
 const CADENCE_MS = 500;
 const TIMEOUT_MS = 5000;
+// Charger un scénario : chargement côté sandbox (jusqu'à 30 s) puis retour du
+// bras au repos (attente du mouvement jusqu'à 60 s), d'où une marge large.
+const TIMEOUT_CHARGEMENT_MS = 120000;
+// Arrêt : un seul POST /move/stop, mais la sandbox peut mettre jusqu'à 30 s.
+const TIMEOUT_ARRET_MS = 35000;
 const ECHECS_AVANT_ERREUR = 3;
 const ETATS_SYSTEME = {
   agent: ["idle", "thinking", "executing", "waiting_user", "done", "error"],
@@ -94,9 +99,9 @@ export function creerBackend(base, ui) {
   let demoAffichee = false;
   let empreintes = {};
 
-  async function appeler(route, { corps, signal } = {}) {
+  async function appeler(route, { corps, signal, timeoutMs = TIMEOUT_MS } = {}) {
     if (!base) throw new Error("backend agent non branché");
-    const delai = AbortSignal.timeout(TIMEOUT_MS);
+    const delai = AbortSignal.timeout(timeoutMs);
     let reponse;
     let donnees;
     try {
@@ -122,9 +127,9 @@ export function creerBackend(base, ui) {
     return donnees;
   }
 
-  async function envoyer(route, corps, libelle, messages = {}) {
+  async function envoyer(route, corps, libelle, messages = {}, timeoutMs = TIMEOUT_MS) {
     try {
-      return await appeler(route, { corps });
+      return await appeler(route, { corps, timeoutMs });
     } catch (erreur) {
       ui.addMessage("system", `${libelle} : ${messages[erreur.statut] ?? erreur.message}`, "error");
       return null;
@@ -170,7 +175,8 @@ export function creerBackend(base, ui) {
 
     const resultat = await envoyer(`/ui/scenario/${id}`, seed === undefined ? {} : { seed }, "Scénario non chargé", {
       409: "une mission ou une demande de précision est en cours.",
-    });
+      502: "la sandbox n’a pas terminé le chargement.",
+    }, TIMEOUT_CHARGEMENT_MS);
     if (!resultat) return null;
     if (resultat.scenario !== id || !seedValide(resultat.seed)) {
       ui.addMessage("system", "Scénario non chargé : réponse du backend invalide.", "error");
@@ -190,7 +196,7 @@ export function creerBackend(base, ui) {
 
   async function arreter() {
     try {
-      const reponse = await appeler("/ui/stop", { corps: {} });
+      const reponse = await appeler("/ui/stop", { corps: {}, timeoutMs: TIMEOUT_ARRET_MS });
       if (reponse?.stopped !== true) throw new Error("confirmation absente");
       version += 1;
       ui.addMessage("system", "Arrêt confirmé par le backend.");

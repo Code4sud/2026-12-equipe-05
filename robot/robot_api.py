@@ -362,7 +362,13 @@ class SandboxClient:
             f"/sandbox/scenario/{scenario_id}",
             json={"seed": seed},
         ).json()
-        return bool(body.get("sucess", body.get("success", False)))
+        # La sandbox répond désormais {"seed": …} sans champ success : un 200
+        # vaut chargement réussi (une erreur arrive en HTTP >= 400). Un ancien
+        # « success: false » (ou « sucess », faute côté serveur) reste un refus.
+        for cle in ("success", "sucess"):
+            if cle in body:
+                return bool(body[cle])
+        return True
 
     # --- kinématique ------------------------------------------------------
 
