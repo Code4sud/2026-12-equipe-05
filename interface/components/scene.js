@@ -157,7 +157,7 @@ export function highlight(id) {
 // L'image est chargée hors écran puis échangée, pour éviter le clignotement.
 export function setCamera(cam, src, { onload, onerror } = {}) {
   const figure = $(`.camera[data-cam="${cam}"]`);
-  if (!figure) return;
+  if (!figure || cam === "depth") return;
 
   const img = figure.querySelector("img");
   const placeholder = figure.querySelector(".camera-empty");
@@ -177,9 +177,9 @@ export function setCamera(cam, src, { onload, onerror } = {}) {
     img.hidden = false;
     placeholder.hidden = true;
 
-    // Proportions de la vue ; la caméra du dessus dimensionne toute la scène.
+    // Le cadre et les détections suivent les proportions du flux.
     figure.style.setProperty("--ar", width / height);
-    if (cam === "top") $("#stage").style.setProperty("--ar", width / height);
+
 
     // Les détections sont en pixels : on recale si la taille réelle diffère.
     const sizeChanged = width !== topImage.width || height !== topImage.height;

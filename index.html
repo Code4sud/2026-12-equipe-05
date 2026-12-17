@@ -45,29 +45,44 @@
       </form>
     </section>
 
-    <!-- Centre : caméra du dessus, caméra pince en incrustation, résultat en bandeau -->
+    <!-- Centre : vue principale et deux vues secondaires, résultat en bandeau -->
     <section class="panel panel-vision" aria-labelledby="vision-title">
       <header class="panel-head">
         <h2 id="vision-title">Simulation &amp; perception</h2>
         <div class="vision-tools">
-          <label class="toggle"><input type="checkbox" id="overlay-toggle" checked> Afficher les détections</label>
-          <label class="toggle"><input type="checkbox" id="live-toggle" checked> Flux en direct</label>
+          <label class="toggle"><input type="checkbox" id="overlay-toggle" checked> Détections</label>
+          <label class="toggle"><input type="checkbox" id="live-toggle" checked> Direct</label>
           <span class="cam-fps" id="cam-fps">—</span>
         </div>
+        <button id="vision-fullscreen" class="icon-btn" type="button" aria-label="Plein écran" title="Plein écran">
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M1 6V1h5m4 0h5v5m0 4v5h-5m-4 0H1v-5"/></svg>
+        </button>
       </header>
       <div class="vision-body">
         <div class="stage" id="stage">
           <figure class="camera camera-main" data-cam="top">
-            <img alt="" hidden>
-            <div class="camera-empty">Caméra du dessus non connectée</div>
-            <div class="camera-overlay"></div>
-            <figcaption>Caméra du dessus</figcaption>
-            <div id="simulation-caption" role="status"></div>
+            <div class="camera-frame">
+              <img alt="" hidden>
+              <div class="camera-overlay"></div>
+              <div id="simulation-caption" role="status"></div>
+            </div>
+            <div class="camera-empty">Caméra non connectée</div>
+            <figcaption>Dessus · RGB</figcaption>
+            <button type="button" aria-label="Agrandir la vue du dessus"></button>
           </figure>
-          <figure class="camera camera-pip" data-cam="gripper">
-            <img alt="" hidden>
-            <div class="camera-empty">Pince non connectée</div>
-            <figcaption>Pince</figcaption>
+          <figure class="camera" data-cam="depth">
+            <div class="camera-frame"><canvas hidden></canvas></div>
+            <div class="camera-empty">En attente du flux</div>
+            <div class="depth-scale" hidden></div>
+            <output id="depth-value" hidden></output>
+            <figcaption>Profondeur</figcaption>
+            <button type="button" aria-label="Agrandir la profondeur"></button>
+          </figure>
+          <figure class="camera" data-cam="gripper">
+            <div class="camera-frame"><img alt="" hidden></div>
+            <div class="camera-empty">Caméra non connectée</div>
+            <figcaption>Pince · RGB</figcaption>
+            <button type="button" aria-label="Agrandir la vue de la pince"></button>
           </figure>
           <div class="result" id="mission-result" role="status" hidden></div>
         </div>

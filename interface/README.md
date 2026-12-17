@@ -35,7 +35,8 @@ Les commandes et les vérifications sont simulées, sans appel au robot. Les flu
 - Cadence : `?cam_ms=500` (délai minimal entre deux images d'une même caméra)
 - La pastille « Sandbox » de la barre du haut suit la réussite des images.
 - Sur GitHub Pages (HTTPS), le navigateur bloque les images de la sandbox, qui est en HTTP. Sur le poste de démo, dans Chrome : cadenas → Paramètres du site → Contenu non sécurisé → Autoriser, puis recharger. En local (`http://127.0.0.1`), rien à faire.
-- La profondeur n'est pas affichée : il faut lire les octets du PNG 16 bits, ce que l'absence d'en-tête CORS empêche. À faire passer par le backend.
+- Cliquer sur une vignette pour la passer en vue principale. Le bouton plein écran agrandit tout le panneau. Chaque pastille indique l’état de sa vue (gris en attente, vert connecté, orange en pause, rouge déconnecté).
+- La vue de profondeur attend le branchement du backend. L’absence d’en-tête CORS empêche de lire directement le PNG 16 bits de `/image/top/depth`. Une fois le PNG décodé, appeler `AgentUI.setDepth({ width, height, data })` avec un `Uint16Array` en millimètres, ligne par ligne. Le zéro indique une mesure absente. La légende suit les distances minimale et maximale de chaque image. Survoler la carte pour lire la distance, ou appeler `AgentUI.setDepth(null)` pour revenir à l’attente.
 
 ## Dictée
 
@@ -55,7 +56,7 @@ Pensé pour la présentation : la caméra seule au centre, l'agent qui parle à 
 |---|---|---|
 | Barre du haut | Icône, mission, pastilles d'état (agent, robot, vision, sandbox), scénario S1–S9, démo, arrêt d'urgence | — |
 | Gauche | Conversation (consigne, réponses, demandes de précision, micro) | `Instruction.clarification_needed` |
-| Centre | Caméra du dessus avec détections, caméra pince en incrustation, résultat de la mission en bandeau | `Scene` (pixels dans l'image du dessus, 1280×720), `MissionResult` |
+| Centre | Caméra du dessus avec détections, vignettes profondeur et pince, résultat de la mission en bandeau | `Scene` (pixels dans l'image du dessus, 1280×720), `MissionResult` |
 | Droite haut | Plan d'action : phase en cours, progression, étapes | `Plan.actions[].steps` |
 | Droite milieu | Journal : décision, commandes envoyées et leur résultat, vérification (voir ci-dessous) | événements `AgentUI.logEvent` |
 | Droite bas | Articulations (animées d'une position à l'autre, en degrés) et scène détectée (objets et plateaux, positions en mètres) | `Scene` |

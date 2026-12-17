@@ -26,34 +26,58 @@
   const fpsLabel = document.getElementById("cam-fps");
 
   let live = true;
-  let failCount = 0;
+
   let frameCount = 0;
 
   const feeds = [
-    { cam: "top", route: ROUTES.top_rgb, timer: null },
-    { cam: "gripper", route: ROUTES.gripper_rgb, timer: null },
+    { cam: "top", route: ROUTES.top_rgb, timer: null, failures: 0 },
+    { cam: "gripper", route: ROUTES.gripper_rgb, timer: null, failures: 0 },
   ];
 
-  // Met à jour la pastille « Sandbox » après chaque image.
-  // On ne passe en erreur qu'après plusieurs échecs de suite.
-  function markConnection(ok) {
-    if (ok) {
-      failCount = 0;
-      ui.setConnection("sandbox", "ok");
-    } else {
-      failCount += 1;
-    }
-
-    const isDown = failCount >= FAILS_BEFORE_ERROR;
-    if (isDown) {
-      ui.setConnection("sandbox", "error");
-    }
-
-    // Image figée grisée tant que la sandbox ne répond plus.
-    document.querySelectorAll(".camera").forEach((figure) => {
-      figure.classList.toggle("is-stale", isDown);
-    });
+  function setStatus(feed, status) {
+    const figure = document.querySelector(`[data-cam="${feed.cam}"]`);
+    figure.dataset.status = status;
+    figure.classList.toggle("is-stale", status === "error");
+    figure.querySelector("figcaption").title = {
+      ok: "Connectée", error: "Déconnectée", paused: "En pause", waiting: "Connexion…",
+    }[status];
   }
+
+  function markConnection(feed, ok) {
+    feed.failures = ok ? 0 : feed.failures + 1;
+    if (ok) {
+      setStatus(feed, "ok");
+      ui.setConnection("sandbox", "ok");
+    } else if (feed.failures >= FAILS_BEFORE_ERROR) {
+      setStatus(feed, "error");
+      if (feeds.every((item) => item.failures >= FAILS_BEFORE_ERROR)) {
+        ui.setConnection("sandbox", "error");
+      }
+    }
+  }
+
+  const panel = document.querySelector(".panel-vision");
+  panel.querySelectorAll(".camera button").forEach((button) => {
+    button.addEventListener("click", () => {
+      panel.querySelector(".camera-main").classList.remove("camera-main");
+      button.closest(".camera").classList.add("camera-main");
+    });
+  });
+
+  const fullscreen = document.getElementById("vision-fullscreen");
+  fullscreen.hidden = !document.fullscreenEnabled;
+  fullscreen.addEventListener("click", async () => {
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else await panel.requestFullscreen();
+    } catch (error) {
+      console.warn("Plein écran indisponible", error);
+    }
+  });
+  document.addEventListener("fullscreenchange", () => {
+    fullscreen.title = document.fullscreenElement ? "Quitter le plein écran" : "Plein écran";
+    fullscreen.setAttribute("aria-label", fullscreen.title);
+  });
 
   // Demande une image, puis programme la suivante.
   function requestFrame(feed) {
@@ -69,13 +93,15 @@
 
     ui.setCamera(feed.cam, url, {
       onload: () => {
+        if (!live) return;
         frameCount += 1;
-        markConnection(true);
+        markConnection(feed, true);
         const elapsed = performance.now() - startedAt;
         scheduleNext(Math.max(0, INTERVAL_MS - elapsed));
       },
       onerror: () => {
-        markConnection(false);
+        if (!live) return;
+        markConnection(feed, false);
         scheduleNext(INTERVAL_MS * 4); // on espace les essais si ça échoue
       },
     });
@@ -83,12 +109,18 @@
 
   function start() {
     live = true;
-    feeds.forEach(requestFrame);
+    feeds.forEach((feed) => {
+      setStatus(feed, "waiting");
+      requestFrame(feed);
+    });
   }
 
   function stop() {
     live = false;
-    feeds.forEach((feed) => clearTimeout(feed.timer));
+    feeds.forEach((feed) => {
+      clearTimeout(feed.timer);
+      setStatus(feed, "paused");
+    });
   }
 
   // Compteur d'images par seconde, toutes caméras confondues.

@@ -1,3 +1,4 @@
+import { setDepth } from "./components/depth.js";
 import { $ } from "./utils.js";
 import { initDemo, setMission, stopDemo } from "./demo.js";
 import { addMessage, awaitClarification, resolveClarification, resetChat } from "./components/chat.js";
@@ -37,6 +38,7 @@ const ui = {
   setSimulation,
   moveHighlight,
   setCamera,
+  setDepth,
   setPlan,
   setActiveAction,
   completeAction,

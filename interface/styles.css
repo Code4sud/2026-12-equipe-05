@@ -259,71 +259,83 @@ button, input, select { font: inherit; color: inherit; }
 .chat-input input:focus, .scenario select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
 
 /* ---------- Simulation & perception ---------- */
-.vision-tools { margin-left: auto; display: flex; align-items: center; gap: 14px; }
-.cam-fps { font: 11px var(--mono); color: var(--text-3); min-width: 70px; text-align: right; }
-.toggle { font-size: 12px; color: var(--text-2); display: flex; gap: 6px; align-items: center; }
+.panel-vision .panel-head, .vision-tools { flex-wrap: wrap; }
+.vision-tools { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.cam-fps { font: 11px var(--mono); color: var(--text-2); min-width: 56px; }
+.toggle { font-size: 12px; color: var(--text-2); display: flex; gap: 5px; align-items: center; }
 .toggle input { accent-color: var(--accent); }
-
-/* La scène occupe toute la place disponible en gardant les proportions
-   de la caméra du dessus (--ar, mis à jour par setCamera). */
+.panel-vision:fullscreen { border: 0; border-radius: 0; }
+#vision-fullscreen[hidden] { display: none; }
+.panel-vision:fullscreen #vision-fullscreen { background: var(--accent-soft); color: var(--accent); }
 .vision-body {
   flex: 1;
   min-height: 0;
   padding: var(--gap);
-  background: #121c18; /* fond d'écran sombre : les bandes autour de l'image font « letterbox » */
+  background: #121c18;
   display: grid;
   place-items: center;
   container-type: size;
 }
 .stage {
-  --ar: 1.7778; /* 1280 × 720 tant qu'aucune image n'est arrivée */
   position: relative;
-  width: min(100cqw, 100cqh * var(--ar));
-  aspect-ratio: var(--ar);
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: 2fr 1fr;
+  gap: 8px;
+  width: min(100cqw, (100cqh - 8px) * 32 / 27);
+  aspect-ratio: 32 / 27;
 }
-
 .camera {
   position: relative;
+  container-type: size;
+  display: grid;
+  place-items: center;
   margin: 0;
   border-radius: var(--radius-sm);
   overflow: hidden;
-  background:
-    linear-gradient(var(--surface-2) 1px, transparent 1px) 0 0 / 24px 24px,
-    linear-gradient(90deg, var(--surface-2) 1px, transparent 1px) 0 0 / 24px 24px,
-    #e9eeeb;
-  border: 1px solid var(--border);
+  color: #d3e2dc;
+  background: #22332d;
 }
-.camera-main { position: absolute; inset: 0; border-color: transparent; }
-.camera-pip {
-  --ar: 1.3333;
+.camera-main { grid-area: 1 / 1 / 2 / -1; }
+.camera-frame {
+  position: relative;
+  width: min(100cqw, 100cqh * var(--ar, 1.77778));
+  aspect-ratio: var(--ar, 1.77778);
+}
+.camera img, .camera canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.camera.is-stale .camera-frame { opacity: .5; }
+.camera-empty { position: absolute; font-size: clamp(11px, 5cqw, 14px); }
+.camera figcaption, .depth-scale, #depth-value {
   position: absolute;
-  top: 12px; right: 12px;
-  width: 24%;
-  min-width: 140px;
-  aspect-ratio: var(--ar);
-  border: 2px solid rgba(255,255,255,.85);
-  box-shadow: 0 6px 20px rgba(15,29,23,.25);
-}
-.camera img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: fill; }
-.camera.is-stale img { opacity: .5; }
-.camera-empty {
-  position: absolute; inset: 0;
-  display: grid; place-items: center;
-  padding: 8px;
-  text-align: center;
-  color: var(--text-3); font-size: 13px;
-}
-.camera-pip .camera-empty { font-size: 11px; }
-.camera-empty[hidden] { display: none; }
-.camera figcaption {
-  position: absolute; left: 8px; bottom: 8px;
-  padding: 2px 8px;
+  padding: 3px 7px;
   font-size: 11px;
   border-radius: 4px;
-  background: rgba(15,29,23,.6);
+  background: rgba(10,24,18,.84);
   color: #fff;
 }
-.camera-pip figcaption { left: 6px; bottom: 6px; font-size: 10px; }
+.camera figcaption { left: 6px; bottom: 6px; }
+.camera figcaption::before {
+  content: ""; display: inline-block; margin-right: 6px;
+  width: 7px; height: 7px; border-radius: 50%; background: #a4b4ad;
+}
+.camera[data-status="ok"] figcaption::before { background: #4ade80; }
+.camera[data-status="error"] figcaption::before { background: #fb7185; }
+.camera[data-status="paused"] figcaption::before { background: #fbbf24; }
+.camera button {
+  position: absolute; inset: 0; width: 100%; border: 0; background: transparent; cursor: zoom-in;
+}
+.camera button:focus-visible, .camera button:hover { outline: 2px solid #5ae1b1; outline-offset: -2px; }
+.camera-main button { display: none; }
+.depth-scale { top: 5px; right: 5px; font: 10px var(--mono); }
+.depth-scale:not([hidden]) { display: flex; align-items: center; gap: 5px; }
+.depth-scale::before { content: ""; order: 1; width: min(14cqw, 90px); height: 5px; background: linear-gradient(90deg,#ffdf50,#27baa6,#37377e); }
+.depth-scale span:last-child { order: 2; }
+#depth-value { right: 6px; bottom: 6px; pointer-events: none; }
+@container (max-width: 210px) {
+  .camera figcaption { font-size: 10px; bottom: 3px; left: 3px; }
+  .camera-empty { margin-bottom: 10px; }
+  #depth-value { top: 50%; bottom: auto; }
+}
 
 /* Détections sur l'image du dessus */
 .camera-overlay { position: absolute; inset: 0; pointer-events: none; }
@@ -351,11 +363,16 @@ button, input, select { font: inherit; color: inherit; }
 
 /* S1 et S9 : vue simulée indépendante du flux et du format de la caméra réelle. */
 .is-simulation .stage { aspect-ratio: 16 / 9; width: min(100cqw, 100cqh * 16 / 9); }
+.is-simulation .stage { display: block; }
+.is-simulation [data-cam="top"] { width: 100%; height: 100%; background: #e9eeeb; }
+.is-simulation .camera-frame { --ar: 1.77778 !important; }
 .is-simulation .vision-tools,
-.is-simulation .camera-pip,
-.is-simulation .camera-main img,
+.is-simulation .camera:not([data-cam="top"]),
+.is-simulation .camera button,
+.is-simulation .camera img,
 .is-simulation .camera-empty,
 .is-simulation figcaption { display: none; }
+.is-simulation .camera .camera-frame { opacity: 1; color: var(--text); }
 .is-simulation .camera-overlay[hidden] { display: block; }
 #simulation-caption {
   position: absolute;
@@ -575,7 +592,7 @@ button, input, select { font: inherit; color: inherit; }
   .col-right { flex-direction: column; }
   .col-right > .panel { flex: none; height: auto; max-height: 420px; }
   .panel-chat { min-height: 420px; }
-  .panel-vision { min-height: 300px; }
+  .panel-vision { min-height: clamp(360px, 105vw, 720px); }
 }
 @media (min-width: 1201px) {
   body { height: 100vh; overflow: hidden; }
