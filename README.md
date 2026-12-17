@@ -296,3 +296,13 @@ Si votre projet est un site sans serveur, il est publié automatiquement sur Git
 ## Licence
 
 MIT — voir `LICENSE`.
+
+### Hauteur des petits cubes dans Gazebo
+
+En mode `joints`, `GRASP_Z_SMALL=-0.010` m place le bout des doigts 10 mm
+au-dessus de la table (−20 mm) et 15 mm sous le dessus du cube (+5 mm,
+profondeur 984 mm). À +35 mm les doigts s'arrêtaient 30 mm trop haut.
+Le 17 décembre sur S1, les seeds 2 et 3 ont maintenu le cube à la levée
+avec une ouverture mesurée de 17,5° pour une consigne de fermeture à 0°.
+La seed 1 a glissé malgré cette hauteur. Le mode cartésien conserve son
+ancienne consigne de +35 mm pour le point piloté.

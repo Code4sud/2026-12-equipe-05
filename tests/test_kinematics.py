@@ -193,3 +193,13 @@ def test_milieu_des_doigts_dans_le_repere_du_service(roll):
     assert rotation == pytest.approx(axes)
     if roll == 0:
         assert abs(axes[2, 0]) < .001  # fermeture transversale, même poignet incliné
+
+
+def test_petit_cube_entre_les_doigts_au_dessus_de_la_table(mode_joints):
+    from robot.kinematics import vertical_path
+
+    # Vue de dessus S1 : dessus à 984 mm, table à 1009 mm.
+    trajet = vertical_path(.2481, .0772, settings.APPROACH_Z, settings.GRASP_Z_SMALL)
+    bout, _ = forward(trajet[-1])
+    assert -.020 < bout[2] < .005
+    assert len(trajet) >= 3

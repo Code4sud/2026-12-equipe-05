@@ -121,8 +121,16 @@ OBSERVE_PAN_DEG = float(os.environ.get("OBSERVE_PAN_DEG", "90.0"))
 # Altitude de passage au-dessus d'un objet ou d'un plateau.
 APPROACH_Z = float(os.environ.get("APPROACH_Z", "0.08"))
 
+GRASP_MODE = os.environ.get("GRASP_MODE", "joints")
+if GRASP_MODE not in ("pose", "joints"):
+    raise ValueError("GRASP_MODE doit valoir pose ou joints")
+
 # Altitude de saisie selon la taille du cube (centre de la pince sur le cube).
-GRASP_Z_SMALL = float(os.environ.get("GRASP_Z_SMALL", "0.035"))
+# Table à −20 mm, dessus du petit cube à +5 mm. En mode articulaire,
+# les doigts doivent descendre sous la face supérieure pour serrer le cube.
+GRASP_Z_SMALL = float(os.environ.get(
+    "GRASP_Z_SMALL", "-0.010" if GRASP_MODE == "joints" else "0.035"
+))
 GRASP_Z_LARGE = float(os.environ.get("GRASP_Z_LARGE", "0.060"))
 
 # Altitude de dépôt : légèrement au-dessus du fond du plateau.
@@ -189,10 +197,6 @@ OREUS_MODEL = os.environ.get("OREUS_MODEL", "")
 OREUS_HTTP_TIMEOUT = float(os.environ.get("OREUS_HTTP_TIMEOUT", "30.0"))
 
 # --- Saisie cartésienne échantillonnée en cibles articulaires -----------------
-
-GRASP_MODE = os.environ.get("GRASP_MODE", "joints")
-if GRASP_MODE not in ("pose", "joints"):
-    raise ValueError("GRASP_MODE doit valoir pose ou joints")
 
 GRASP_MAX_TILT_DEG = float(os.environ.get("GRASP_MAX_TILT_DEG", "45"))
 # Une descente de 4,5 cm en un seul move_joints s'écarte d'au plus ~1,4 mm de
