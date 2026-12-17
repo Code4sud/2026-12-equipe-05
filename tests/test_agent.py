@@ -111,7 +111,7 @@ def cube(id, color, size="small", x=0.2, y=0.0) -> dict:
     }
 
 
-def tray(id, color, x=0.3, y=0.15) -> dict:
+def tray(id, color, x=0.25, y=0.15) -> dict:
     return {"id": id, "color": color, "position": {"x": x, "y": y}}
 
 
@@ -536,3 +536,41 @@ def test_oreus_non_configure_retombe_sur_le_parseur_local():
     assert make_model() is None
     with pytest.raises(OreusError):
         OreusToolModel(base_url="", model="")
+
+@pytest.mark.parametrize("outil", [None, "move_robot", "control_gripper"])
+def test_cube_hors_de_portee_arrete_la_mission_sans_mouvement(outil):
+    scene = Scene.model_validate({"objects": [cube("far", "blue", x=0.375, y=0.193)]})
+    api = FakeApi()
+    agent = make_agent(scene=scene, api=api)
+
+    if outil is None:
+        result = agent.process_instruction("Prends le cube bleu.")
+    else:
+        arguments = {"state": "open"} if outil == "control_gripper" else {}
+        model = ScriptedModel([ToolCall(name=outil, arguments=arguments)])
+        result = agent.run_agent("Prends le cube bleu.", model=model)
+
+    assert result.status == "failure"
+    assert result.attempts == 1
+    assert "cube hors de portée" in result.last_error
+    assert api.calls == []
+    assert [entry.name for entry in agent.journal] == ["observe_scene", outil or "move_robot"]
+
+
+def test_replan_interrompt_la_mission_si_le_cube_est_desormais_hors_de_portee():
+    scene = Scene.model_validate({
+        "objects": [cube("c_blue", "blue", x=0.375, y=0.193)],
+        "platforms": [tray("t_blue", "blue")],
+    })
+    api = FakeApi()
+    verifier = FailingVerifier()
+    agent = Agent(
+        api=api, observer=StaticSceneObserver(scene, repeat=[S1]), verifier=verifier,
+    )
+
+    result = agent.process_instruction("Dépose le cube bleu sur le plateau bleu.")
+
+    assert result.attempts == 1
+    assert "cube hors de portée" in result.last_error
+    assert verifier.calls == 1
+    assert sum(entry.name == "move_robot" for entry in agent.journal) == 1

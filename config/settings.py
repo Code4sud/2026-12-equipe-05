@@ -5,6 +5,7 @@ jamais d'une adresse en dur dans le code métier.
 """
 
 import json
+import math
 import os
 from pathlib import Path
 
@@ -67,9 +68,8 @@ JOINT_NAMES = tuple(JOINT_LIMITS)
 SCENARIO_IDS = ("S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9")
 
 # --- Volume de travail utilisé (issue #6) ----------------------------------
-# Boîte conservatrice à l'intérieur des limites de l'API. Le SO-101F atteint
-# environ 30 cm ; ces bornes évitent d'envoyer une cible hors de portée que
-# MoveIt refuserait. À resserrer après mesure sur le simulateur.
+# Boîte conservatrice pour le point piloté, à l'intérieur des limites de l'API.
+# La portée au bout des mâchoires est contrôlée séparément par le planificateur.
 
 WORKSPACE = {
     "x": (float(os.environ.get("WS_X_MIN", "0.05")),
@@ -105,6 +105,12 @@ GRASP_Z_LARGE = float(os.environ.get("GRASP_Z_LARGE", "0.060"))
 
 # Altitude de dépôt : légèrement au-dessus du fond du plateau.
 PLACE_Z = float(os.environ.get("PLACE_Z", "0.045"))
+
+# Rayon horizontal du bout des mâchoires, avant compensation de TIP_OFFSET_M.
+# Voir README.md pour l'estimation géométrique et la marge retenue.
+TOP_DOWN_MAX_RADIUS_M = float(os.environ.get("TOP_DOWN_MAX_RADIUS_M", "0.30"))
+if not math.isfinite(TOP_DOWN_MAX_RADIUS_M) or TOP_DOWN_MAX_RADIUS_M <= 0:
+    raise ValueError("TOP_DOWN_MAX_RADIUS_M doit être un rayon positif et fini")
 
 # --- Pince (degrés, plage 0 à 94.9) ----------------------------------------
 # Valeurs provisoires : à mesurer sur la sandbox (butée ouverte / saisie ferme).

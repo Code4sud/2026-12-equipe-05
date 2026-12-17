@@ -137,6 +137,72 @@ Chaîne de calibration : `pixel (u, v) → profondeur → point caméra → base
 - `/kinematics/forward` ne donne pas la même pose que `/state/robot` pour les mêmes angles : 9,4 cm d'écart en x au repos.
 - `/state/robot` tombe régulièrement en erreur 500 ; recharger un scénario le relance pour un temps. Pas encore de point à x = 0,28 m pour cette raison.
 
+### Portée horizontale pour les saisies et dépôts
+
+Le planificateur limite à **30 cm** la distance horizontale entre l'origine de
+`base_link` et le cube ou l'emplacement réel de dépôt. Le seuil
+`TOP_DOWN_MAX_RADIUS_M` se règle en mètres dans l'environnement. Le rayon est
+calculé avant la compensation du recul des mâchoires. La boîte `WORKSPACE`
+s'applique ensuite au point piloté. Le cube à (0,375 m, 0,193 m) est ainsi
+refusé à 42,2 cm avant tout ordre de mouvement.
+
+Le calcul de portée part de l'URDF public SO-101 (`so101_new_calib`) et des
+limites articulaires de la sandbox dans `config/settings.py`. Les distances
+entre axes successifs épaule–coude, coude–poignet et poignet–roulis sont
+d'environ 11,6, 13,5 et 6,4 cm. La chaîne de transformations URDF donne la
+pose de `gripper_frame_link`. Au repos, le calcul et
+`POST /kinematics/forward` donnent tous deux x = 39,1 cm. Le repère terminal
+du service est décalé d'environ 0,77 cm en y et 0,76 cm en z au repos. En
+exprimant cet écart dans le repère terminal, on retrouve les positions des
+quatre solutions inclinées ci-dessous à moins de 0,1 mm avec le service.
+[URDF de référence](https://github.com/TheRobotStudio/SO-ARM100/blob/main/Simulation/SO101/so101_new_calib.urdf)
+
+Pour reproduire l'estimation, composer les transformations des joints
+depuis `base_link`, appliquer le décalage terminal, puis maximiser
+`hypot(x, y)` sous les limites articulaires, à z fixé. Les axes de flexion
+étant pratiquement parallèles, la somme épaule, coude et poignet vaut 90°
+(modulo 360°) pour pointer à la verticale vers le bas et 55° pour une
+inclinaison de 35° vers l'avant. Les rayons sont des estimations géométriques
+dans le repère de la cinématique directe.
+
+| Hauteur réglée | z | Pince verticale vers le bas | Pince inclinée de 35° depuis la verticale |
+| --- | ---: | --- | ---: |
+| `GRASP_Z_SMALL` | 3,5 cm | Hors limites articulaires | 41,4 cm |
+| `GRASP_Z_LARGE` | 6,0 cm | Hors limites articulaires | 40,7 cm |
+| `APPROACH_Z` | 12,0 cm | Hors limites articulaires | 35,5 cm |
+| `PLACE_Z` | 4,5 cm | Hors limites articulaires | 41,2 cm |
+
+Avec une pince strictement verticale et les limites configurées, le z
+maximal calculé pour ce repère terminal est d'environ 2,1 cm. Le seuil
+opérationnel prend 5,5 cm de marge sur le plus petit rayon de la colonne
+inclinée, en tenant compte des erreurs de perception et de l'incertitude sur
+le repère piloté. L'inclinaison de 35° sert d'hypothèse de calcul. Le seuil
+filtre les cibles trop lointaines. La pose choisie par MoveIt, le dégagement
+au-dessus de la table et le succès de la prise restent à vérifier en
+simulation. Seule la cinématique directe a été appelée pour cette étude.
+
+#### Orientation imposée par `move_joints`
+
+Une cinématique inverse pourrait calculer les angles pour viser une
+position et une inclinaison déterminées. La rotation de base fixe
+l'azimut, les trois flexions règlent la position dans le plan du bras et
+l'inclinaison, et le roulis oriente les mâchoires. Un premier solveur
+géométrique ou numérique serait de complexité modérée. Pour exécuter une
+prise, il faudrait aussi identifier le repère du bout des mâchoires et
+appliquer le décalage en 3D selon l'orientation. Il faudrait choisir une
+branche continue pour l'approche, la descente et la remontée, puis contrôler
+les collisions du bras, des mâchoires et du cube sur toute la trajectoire.
+Une cible articulaire fixe l'orientation à l'arrivée, tandis que le
+déplacement entre deux cibles peut courber la trajectoire de la pince.
+
+L'intérêt principal serait de maîtriser l'orientation et de refuser une
+pose insoluble avant le mouvement. Une pince strictement verticale à ces
+quatre hauteurs reste hors limites dans le modèle actuel. En autorisant
+35° d'inclinaison, l'enveloppe théorique commune atteint 35,5 cm, soit
+5,5 cm au-delà du seuil actuel. Cet écart mesure la marge entre le seuil et
+l'enveloppe calculée. Un gain opérationnel exigerait de valider le repère,
+les trajectoires et les collisions avant de réduire cette marge.
+
 ## Lancer le projet
 
 ```bash

@@ -136,7 +136,7 @@ def cube(id, color, size="small", x=0.2, y=0.0, z=0.0, on_tray=None) -> dict:
     return data
 
 
-def tray(id, color, x=0.3, y=0.15) -> dict:
+def tray(id, color, x=0.25, y=0.15) -> dict:
     return {"id": id, "color": color, "position": {"x": x, "y": y}}
 
 
@@ -159,17 +159,17 @@ S1_DONE = scene(
     [
         cube("cube_red_1", "red", y=0.10),
         cube("cube_yellow_1", "yellow", y=-0.10),
-        cube("cube_blue_1", "blue", x=0.30, y=0.15, on_tray="platform_blue_1"),
+        cube("cube_blue_1", "blue", x=0.25, y=0.15, on_tray="platform_blue_1"),
     ],
     [tray("platform_blue_1", "blue")],
 )
 
-# Dépôt volontairement à côté : 10 cm à gauche du centre du plateau.
+# Dépôt volontairement à côté : 10 cm à droite du centre du plateau.
 S1_BESIDE = scene(
     [
         cube("cube_red_1", "red", y=0.10),
         cube("cube_yellow_1", "yellow", y=-0.10),
-        cube("cube_blue_1", "blue", x=0.30, y=0.25),
+        cube("cube_blue_1", "blue", x=0.25, y=0.05),
     ],
     [tray("platform_blue_1", "blue")],
 )
@@ -277,7 +277,7 @@ def test_depot_retrouve_le_plateau_par_couleur_et_position_pas_par_id():
 def test_depot_sans_on_tray_se_juge_au_centre_du_plateau():
     plan = build_plan(s1_move(), S1_BEFORE)
     inside = scene(
-        [cube("cube_blue_1", "blue", x=0.33, y=0.18)],  # 3 cm du centre, plateau de 5,3 cm
+        [cube("cube_blue_1", "blue", x=0.28, y=0.18)],  # 3 cm du centre, plateau de 5,3 cm
         [tray("platform_blue_1", "blue")],
     )
     assert verify_placement(plan.actions[0], S1_BEFORE, inside, plan).ok
@@ -286,7 +286,7 @@ def test_depot_sans_on_tray_se_juge_au_centre_du_plateau():
 def test_deux_cubes_identiques_vers_le_meme_plateau_doivent_y_etre_tous_les_deux():
     before = scene(
         [cube("cube_blue_1", "blue", y=0.05), cube("cube_blue_2", "blue", y=-0.05)],
-        [tray("platform_blue_1", "blue")],
+        [tray("platform_blue_1", "blue", y=0.12)],
     )
     instruction = Instruction(
         action="move_object",
@@ -296,10 +296,10 @@ def test_deux_cubes_identiques_vers_le_meme_plateau_doivent_y_etre_tous_les_deux
     plan = build_plan(instruction, before)
     one_left = scene(
         [
-            cube("cube_blue_1", "blue", x=0.30, y=0.15, on_tray="platform_blue_1"),
+            cube("cube_blue_1", "blue", x=0.25, y=0.12, on_tray="platform_blue_1"),
             cube("cube_blue_2", "blue", y=-0.05),
         ],
-        [tray("platform_blue_1", "blue")],
+        [tray("platform_blue_1", "blue", y=0.12)],
     )
 
     result, _ = verify_mission(instruction, one_left, before=before, plan=plan)
@@ -309,7 +309,7 @@ def test_deux_cubes_identiques_vers_le_meme_plateau_doivent_y_etre_tous_les_deux
 
 def test_plateau_disparu_est_un_echec():
     plan = build_plan(s1_move(), S1_BEFORE)
-    no_tray = scene([cube("cube_blue_1", "blue", x=0.3, y=0.15)], [])
+    no_tray = scene([cube("cube_blue_1", "blue", x=0.25, y=0.15)], [])
     check = verify_placement(plan.actions[0], S1_BEFORE, no_tray, plan)
     assert not check.ok
     assert "n'est plus visible" in check.reason
@@ -328,18 +328,18 @@ SORT_BY_COLOR = Instruction(
     ],
 )
 TRAYS = [
-    tray("platform_red_1", "red", x=0.25, y=0.20),
-    tray("platform_blue_1", "blue", x=0.30, y=0.0),
-    tray("platform_yellow_1", "yellow", x=0.25, y=-0.20),
+    tray("platform_red_1", "red", x=0.22, y=0.20),
+    tray("platform_blue_1", "blue", x=0.25, y=0.0),
+    tray("platform_yellow_1", "yellow", x=0.22, y=-0.20),
 ]
 
 
 def test_tri_reussi_quand_chaque_cube_est_sur_son_plateau():
     sorted_scene = scene(
         [
-            cube("cube_red_1", "red", x=0.25, y=0.20, on_tray="platform_red_1"),
-            cube("cube_blue_1", "blue", x=0.30, y=0.0, on_tray="platform_blue_1"),
-            cube("cube_yellow_1", "yellow", x=0.25, y=-0.20, on_tray="platform_yellow_1"),
+            cube("cube_red_1", "red", x=0.22, y=0.20, on_tray="platform_red_1"),
+            cube("cube_blue_1", "blue", x=0.25, y=0.0, on_tray="platform_blue_1"),
+            cube("cube_yellow_1", "yellow", x=0.22, y=-0.20, on_tray="platform_yellow_1"),
         ],
         TRAYS,
     )
@@ -350,8 +350,8 @@ def test_tri_reussi_quand_chaque_cube_est_sur_son_plateau():
 def test_tri_rate_nomme_le_cube_mal_range():
     wrong = scene(
         [
-            cube("cube_red_1", "red", x=0.30, y=0.0, on_tray="platform_blue_1"),
-            cube("cube_blue_1", "blue", x=0.30, y=0.02, on_tray="platform_blue_1"),
+            cube("cube_red_1", "red", x=0.25, y=0.0, on_tray="platform_blue_1"),
+            cube("cube_blue_1", "blue", x=0.25, y=0.02, on_tray="platform_blue_1"),
         ],
         TRAYS,
     )
@@ -377,7 +377,7 @@ SORT_EXCEPT_RIGHTMOST = Instruction(
 )
 # Plateau jaune à gauche, bleu à droite : après le tri, le cube bleu le plus
 # à droite n'est plus le même qu'au départ.
-EXCEPT_TRAYS = [tray("platform_yellow_1", "yellow", x=0.28, y=0.15), tray("platform_blue_1", "blue", x=0.28, y=-0.15)]
+EXCEPT_TRAYS = [tray("platform_yellow_1", "yellow", x=0.25, y=0.15), tray("platform_blue_1", "blue", x=0.25, y=-0.15)]
 EXCEPT_BEFORE = scene(
     [cube("cube_blue_1", "blue", y=0.05), cube("cube_blue_2", "blue", y=-0.05)],
     EXCEPT_TRAYS,
@@ -392,8 +392,8 @@ def test_tri_avec_exception_resolue_sur_la_scene_de_depart():
     }
     after = scene(
         [
-            cube("cube_blue_1", "blue", x=0.28, y=0.15, on_tray="platform_yellow_1"),
-            cube("cube_blue_2", "blue", x=0.28, y=-0.15, on_tray="platform_blue_1"),
+            cube("cube_blue_1", "blue", x=0.25, y=0.15, on_tray="platform_yellow_1"),
+            cube("cube_blue_2", "blue", x=0.25, y=-0.15, on_tray="platform_blue_1"),
         ],
         EXCEPT_TRAYS,
     )
@@ -410,7 +410,7 @@ def test_tri_echoue_si_un_cube_a_disparu():
     )
     plan = build_plan(SORT_BY_COLOR, before)
     # Le cube rouge est tombé de la table : seul le bleu est vu, bien rangé.
-    after = scene([cube("cube_blue_1", "blue", x=0.30, y=0.0, on_tray="platform_blue_1")], TRAYS)
+    after = scene([cube("cube_blue_1", "blue", x=0.25, y=0.0, on_tray="platform_blue_1")], TRAYS)
 
     result, _ = verify_mission(SORT_BY_COLOR, after, before=before, plan=plan)
 
@@ -421,14 +421,14 @@ def test_tri_echoue_si_un_cube_a_disparu():
 def test_tri_echoue_si_un_cube_deja_range_a_quitte_son_plateau():
     before = scene(
         [
-            cube("cube_red_1", "red", x=0.25, y=0.20, on_tray="platform_red_1"),
+            cube("cube_red_1", "red", x=0.22, y=0.20, on_tray="platform_red_1"),
             cube("cube_blue_1", "blue", y=-0.10),
         ],
         TRAYS,
     )
     plan = build_plan(SORT_BY_COLOR, before)
     assert [a.object_id for a in plan.actions] == ["cube_blue_1"]
-    after = scene([cube("cube_blue_1", "blue", x=0.30, y=0.0, on_tray="platform_blue_1")], TRAYS)
+    after = scene([cube("cube_blue_1", "blue", x=0.25, y=0.0, on_tray="platform_blue_1")], TRAYS)
 
     result, _ = verify_mission(SORT_BY_COLOR, after, before=before, plan=plan)
 
@@ -439,8 +439,8 @@ def test_tri_echoue_si_un_cube_deja_range_a_quitte_son_plateau():
 def test_tri_sans_scene_de_depart_refuse_un_cube_encore_tenu():
     held = scene(
         [
-            cube("cube_red_1", "red", x=0.25, y=0.20, z=0.09, on_tray="platform_red_1"),
-            cube("cube_blue_1", "blue", x=0.30, y=0.0, on_tray="platform_blue_1"),
+            cube("cube_red_1", "red", x=0.22, y=0.20, z=0.09, on_tray="platform_red_1"),
+            cube("cube_blue_1", "blue", x=0.25, y=0.0, on_tray="platform_blue_1"),
         ],
         TRAYS,
     )
@@ -491,7 +491,7 @@ def test_mauvais_cube_identique_deplace_est_un_echec():
     wrong = scene(
         [
             cube("cube_blue_1", "blue", y=-0.05),
-            cube("cube_blue_2", "blue", x=0.30, y=0.15, on_tray="platform_blue_1"),
+            cube("cube_blue_2", "blue", x=0.25, y=0.15, on_tray="platform_blue_1"),
         ],
         [tray("platform_blue_1", "blue")],
     )

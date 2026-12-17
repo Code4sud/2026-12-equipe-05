@@ -45,6 +45,7 @@ from config.settings import (
     PLACE_Z,
     SAFE_POSE,
     TIP_OFFSET_M,
+    TOP_DOWN_MAX_RADIUS_M,
     TRAY_HALF_SIZE,
 )
 from robot.safety import SafetyError, check_workspace
@@ -65,6 +66,10 @@ _DROP_SLOTS = ((0, 0), (0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1
 
 class PlanningError(ValueError):
     """Le plan ne peut pas être construit ou ne passe pas la validation."""
+
+
+class ReachError(PlanningError):
+    """Une saisie ou un dépôt dépasse la portée horizontale autorisée."""
 
 
 @dataclass(frozen=True)
@@ -174,6 +179,12 @@ def validate_plan(plan: Plan, scene: Scene) -> Plan:
         moved.add(action.object_id)
         if action.destination_id is not None and action.destination_id not in tray_ids:
             raise PlanningError(f"plateau absent de la scène : {action.destination_id}")
+        # Vérifier les cibles au bout des mâchoires avant d'appliquer le recul.
+        grasp = _waypoint(action, "saisie")
+        _check_reach(grasp.position, f"cube hors de portée ({action.object_id})")
+        if action.destination_id is not None:
+            drop = _waypoint(action, "dépôt")
+            _check_reach(drop.position, f"dépôt hors de portée ({action.destination_id})")
         for waypoint in action.waypoints:
             p = waypoint.position
             try:
@@ -409,6 +420,12 @@ def _waypoint(action: PlanAction, label: str) -> Waypoint:
         if waypoint.label == label:
             return waypoint
     raise PlanningError(f"{action.object_id} : point de passage « {label} » manquant")
+
+
+def _check_reach(point: Point, label: str) -> None:
+    radius = math.hypot(point.x, point.y)
+    if not radius <= TOP_DOWN_MAX_RADIUS_M:
+        raise ReachError(f"{label} : {radius * 100:.1f} cm, max {TOP_DOWN_MAX_RADIUS_M * 100:g} cm")
 
 
 def _driven_point(x: float, y: float) -> tuple[float, float]:

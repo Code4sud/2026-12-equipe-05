@@ -2,9 +2,10 @@ from pathlib import Path
 
 import pytest
 
+from agent.agent import Agent
 from agent.models import Instruction, Scene
-from agent.perception import CameraSceneObserver, StaticSceneObserver
-from agent.scenarios import format_journal, run_seed
+from agent.perception import AlwaysSuccessVerifier, CameraSceneObserver, StaticSceneObserver
+from agent.scenarios import PHRASES, format_journal, run_seed
 from agent.verifier import verify_deposit
 from config.settings import GRIPPER_OPEN, OBSERVE_PAN_DEG, WORKSPACE
 from robot.robot_api import SandboxError
@@ -45,7 +46,7 @@ def cube(id, color, size="small", x=0.2, y=0.0, on_tray=None):
     }
 
 
-def tray(id, color, x=0.3, y=0.0):
+def tray(id, color, x=0.25, y=0.0):
     return {"id": id, "color": color, "position": {"x": x, "y": y}}
 
 
@@ -64,7 +65,7 @@ def test_s1_two_seeds_pick_where_the_cube_actually_is():
             tray("t_blue", "blue", y=0.15),
         )
         after = scene(
-            cube("c_blue", "blue", x=0.30, y=0.15, on_tray="t_blue"),
+            cube("c_blue", "blue", x=0.25, y=0.15, on_tray="t_blue"),
             cube("c_red", "red", y=0.0),
             tray("t_blue", "blue", y=0.15),
         )
@@ -94,7 +95,7 @@ def test_s2_places_the_large_yellow_on_the_right_tray():
         tray("t_yellow", "yellow", y=-0.15),
     )
     after = scene(
-        cube("y_large", "yellow", "large", x=0.30, y=-0.15, on_tray="t_yellow"),
+        cube("y_large", "yellow", "large", x=0.25, y=-0.15, on_tray="t_yellow"),
         cube("y_small", "yellow", "small", y=-0.05),
         tray("t_red", "red", y=0.15),
         tray("t_blue", "blue", y=0.0),
@@ -111,8 +112,8 @@ def test_s2_places_the_large_yellow_on_the_right_tray():
 
 
 def test_s1_fails_when_the_new_image_does_not_show_the_deposit():
-    before = scene(cube("c_blue", "blue", y=0.1), tray("t_blue", "blue", y=0.15))
-    after = scene(cube("c_blue", "blue", y=0.1), tray("t_blue", "blue", y=0.15))
+    before = scene(cube("c_blue", "blue", y=0.08), tray("t_blue", "blue", y=0.15))
+    after = scene(cube("c_blue", "blue", y=0.08), tray("t_blue", "blue", y=0.15))
     result, _agent = run_seed(
         FakeRobot(),
         "S1",
@@ -135,14 +136,13 @@ class PhotoRobot(FakeRobot):
         return (SCENES / f"{self._name}_{'rgb' if view == 'top_rgb' else 'depth'}.png").read_bytes()
 
 
-@pytest.mark.parametrize("scenario, target", [("S1", "cube_blue_1"), ("S2", "cube_yellow_2")])
-def test_recorded_photos_give_a_plan_inside_the_workspace(scenario, target):
-    robot = PhotoRobot(scenario)
-    result, agent = run_seed(robot, scenario, 1, observer=CameraSceneObserver(robot))
+def test_recorded_photos_give_a_plan_inside_the_workspace():
+    robot = PhotoRobot("S1")
+    result, agent = run_seed(robot, "S1", 1, observer=CameraSceneObserver(robot))
 
     first_move = next(entry for entry in agent.journal if entry.name == "move_robot")
     assert first_move.error is None
-    assert agent.plan.actions[0].object_id == target
+    assert agent.plan.actions[0].object_id == "cube_blue_1"
     poses = [call[1:] for call in robot.calls if call[0] == "pose"]
     for pose in poses:
         for axis, value in zip("xyz", pose):
@@ -150,6 +150,18 @@ def test_recorded_photos_give_a_plan_inside_the_workspace(scenario, target):
     # Les images ne changent pas : le dépôt ne doit pas être confirmé.
     assert result.status == "failure"
     assert "absent du plateau" in result.last_error
+
+
+def test_recorded_s2_refuses_the_distant_cube_without_motion():
+    robot = PhotoRobot("S2")
+    agent = Agent(api=robot, observer=CameraSceneObserver(robot), verifier=AlwaysSuccessVerifier())
+    result = agent.process_instruction(PHRASES["S2"])
+
+    first_move = next(entry for entry in agent.journal if entry.name == "move_robot")
+    assert result.status == "failure"
+    assert result.last_error == first_move.error
+    assert "cube hors de portée (cube_yellow_2)" in first_move.error
+    assert robot.calls == ["photo", "photo"]
 
 
 def test_the_arm_leaves_the_view_first_and_the_gripper_opens_before_going_down():

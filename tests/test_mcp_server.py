@@ -39,7 +39,7 @@ SCENE = Scene.model_validate(
                 "position": {"x": 0.20, "y": 0.0, "z": 0.0},
             }
         ],
-        "platforms": [{"id": "tray_blue", "color": "blue", "position": {"x": 0.30, "y": 0.15}}],
+        "platforms": [{"id": "tray_blue", "color": "blue", "position": {"x": 0.25, "y": 0.15}}],
     }
 )
 
@@ -136,7 +136,7 @@ def test_a_new_phrase_gets_its_own_plan_on_a_new_photo():
             }
 
         trays = [
-            {"id": f"tray_{color}", "color": color, "position": {"x": 0.30, "y": y}}
+            {"id": f"tray_{color}", "color": color, "position": {"x": 0.25, "y": y}}
             for color, y in (("blue", 0.15), ("red", -0.15))
         ]
         return Scene.model_validate({"objects": [cube("blue", blue_y), cube("red", red_y)], "platforms": trays})

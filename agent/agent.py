@@ -40,6 +40,7 @@ from agent.nlp_parser import (
 from agent.perception import ResultVerifier, SceneObserver
 from agent.planner import (
     PlanningError,
+    ReachError,
     build_plan,
     replan,
     to_controller_steps,
@@ -104,6 +105,10 @@ class AgentError(RuntimeError):
 
 class ToolRefused(AgentError):
     """Appel d'outil refusé : outil inconnu, argument interdit ou plan invalide."""
+
+
+class ReachRefused(ToolRefused):
+    """Le planificateur a refusé la portée de la saisie ou du dépôt."""
 
 
 class ObservationError(AgentError):
@@ -343,6 +348,8 @@ class Agent:
         try:
             resolved = self._resolve_plan(plan_id)
             steps = to_controller_steps(resolved, scene)
+        except ReachError as exc:
+            raise ReachRefused(str(exc)) from exc
         except PlanningError as exc:
             # Un plan refusé n'a encore rien envoyé : rien à arrêter.
             raise AgentError(f"plan refusé : {exc}") from exc
@@ -417,6 +424,14 @@ class Agent:
                 f"état de pince refusé : {state!r}. Seuls {list(GRIPPER_STATES)} sont "
                 "acceptés, aucun angle ni degré."
             )
+        if self.instruction is not None and self.executed_plan is None:
+            # La pince peut être le premier mouvement demandé par le modèle.
+            try:
+                self._resolve_plan(None)
+            except ReachError as exc:
+                raise ReachRefused(str(exc)) from exc
+            except PlanningError as exc:
+                raise ToolRefused(f"plan refusé : {exc}") from exc
         try:
             self._api.move_gripper(gripper=GRIPPER_OPEN if state == "open" else GRIPPER_GRASP)
         except _CONTROLLER_ERRORS as exc:
@@ -508,8 +523,6 @@ class Agent:
         La scène est celle de l'observation qui précède : la première consigne,
         puis une nouvelle observation avant chaque replan.
         """
-        self.plan = None
-        self.plan_id = None
         self.call_tool("move_robot")
         self.call_tool("verify_result")
         assert self.result is not None
@@ -548,6 +561,8 @@ class Agent:
                     self.result = verdict
                     return verdict
                 self.last_error = verdict.last_error or verdict.explanation
+            except ReachRefused as exc:
+                return self._failure(str(exc))
             except AgentError as exc:
                 self.last_error = str(exc)
 
@@ -558,6 +573,8 @@ class Agent:
                 self.plan = replan(instruction, self.scene, self.attempts)
                 self.plan_id = _plan_key(self.plan)
                 self._plans[self.plan_id] = self.plan
+            except ReachError as exc:
+                return self._failure(str(exc))
             except (PlanningError, ObservationError) as exc:
                 self.last_error = str(exc)
 
@@ -634,6 +651,9 @@ class Agent:
                 )
                 if decision.name == "verify_result" and self.result is not None and self.result.success:
                     break
+            except ReachRefused as exc:
+                self.attempts = max(1, self.attempts)
+                return self._failure(str(exc))
             except AgentError as exc:
                 history.append(
                     {

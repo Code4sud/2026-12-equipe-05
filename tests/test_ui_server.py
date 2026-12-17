@@ -32,7 +32,7 @@ SCENE = Scene.model_validate({
         {"id": "rouge_grand", "type": "cube", "color": "red", "size": "large",
          "position": {"x": 0.20, "y": -0.05, "z": 0.0}},
     ],
-    "platforms": [{"id": "plateau_bleu", "color": "blue", "position": {"x": 0.30, "y": 0.15}}],
+    "platforms": [{"id": "plateau_bleu", "color": "blue", "position": {"x": 0.25, "y": 0.15}}],
 })
 CONSIGNE = "Dépose le cube bleu sur le plateau bleu."
 CONSIGNE_AMBIGUE = "Dépose le cube rouge sur le plateau bleu."
