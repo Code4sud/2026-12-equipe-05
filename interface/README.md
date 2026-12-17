@@ -14,20 +14,22 @@ Puis ouvrir http://127.0.0.1:8765. « Rejouer une démo » joue une mission S3 s
 
 - Autre sandbox : `?sandbox=http://hote:port`
 - Cadence : `?cam_ms=500` (délai minimal entre deux images d'une même caméra)
-- La pastille « Sandbox » et le badge « API REST » suivent la réussite des images.
+- La pastille « Sandbox » de la barre du haut suit la réussite des images.
 - Sur GitHub Pages (HTTPS), le navigateur bloque les images de la sandbox, qui est en HTTP. Sur le poste de démo, dans Chrome : cadenas → Paramètres du site → Contenu non sécurisé → Autoriser, puis recharger. En local (`http://127.0.0.1`), rien à faire.
 - La profondeur n'est pas affichée : il faut lire les octets du PNG 16 bits, ce que l'absence d'en-tête CORS empêche. À faire passer par le backend.
 
 ## Layout
 
+Pensé pour la présentation : la caméra seule au centre, l'agent qui parle à gauche, l'agent qui raisonne à droite.
+
 | Zone | Contenu | Données (`agent/models.py`) |
 |---|---|---|
-| Barre du haut | Mission, scénario S1–S9, connexion sandbox, arrêt d'urgence | — |
-| Colonne gauche | Conversation (consigne, réponses, demandes de précision, micro) | `Instruction.clarification_needed` |
-| Centre haut | Caméra du dessus avec détections, caméra pince | `Scene` (pixels dans l'image du dessus, 1280×720) |
-| Centre bas | Raisonnement horodaté par phase | — |
-| Droite haut | Plan d'action avec progression | `Plan.actions[].steps` |
-| Droite bas | État agent, robot, API, vision, scène, articulations, résultat | `MissionResult` |
+| Barre du haut | Icône, mission, pastilles d'état (agent, robot, vision, sandbox), scénario S1–S9, démo, arrêt d'urgence | — |
+| Gauche | Conversation (consigne, réponses, demandes de précision, micro) | `Instruction.clarification_needed` |
+| Centre | Caméra du dessus avec détections, caméra pince en incrustation, résultat de la mission en bandeau | `Scene` (pixels dans l'image du dessus, 1280×720), `MissionResult` |
+| Droite haut | Plan d'action : phase en cours, progression, étapes | `Plan.actions[].steps` |
+| Droite milieu | Raisonnement horodaté par phase | — |
+| Droite bas | Articulations (animées d'une position à l'autre, en degrés) et scène détectée (objets et plateaux, positions en mètres) | `Scene` |
 
 ## Brancher le backend
 
@@ -41,7 +43,9 @@ AgentUI.setScene(scene)                            // Scene
 AgentUI.setPlan(plan)                              // Plan
 AgentUI.setActiveAction(0, "grasp_object")
 AgentUI.completeAction(0)
-AgentUI.setSystem({ agent: "executing", robot: "moving", api: "connected" })
+AgentUI.setSystem({ agent: "executing", robot: "moving", vision: "ready" })
+AgentUI.setConnection("sandbox", "ok")              // ok | error | unknown, déjà alimenté par cameras.js
+AgentUI.setJoints(joints)                          // [{ name, value, min, max }] en radians, ex. /state/robot
 AgentUI.setResult(missionResult)                   // MissionResult
 AgentUI.setCamera("top", url)                     // déjà alimenté par cameras.js
 ```

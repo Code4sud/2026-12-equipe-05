@@ -7,30 +7,27 @@
   <link rel="stylesheet" href="interface/styles.css">
 </head>
 <body>
-  <!-- Barre du haut : identité | mission en cours · connexion sandbox, scénario, arrêt d'urgence -->
+  <!-- Barre du haut : icône, mission en cours, état du système | scénario, démo, arrêt d'urgence -->
   <header class="topbar">
-    <div class="brand">
-      <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="22" height="22"><path fill="currentColor" d="M5 21h10v-2h-2v-3.6l4.3-4.3 1.3 1.3 1.4-1.4-4-4-1.4 1.4 1.3 1.3L11.6 14H9.4L7 9.8A2.5 2.5 0 1 0 5 10.4L7.6 15H7v4H5v2Z"/></svg>
-      </span>
-      <span class="brand-name">Agentic Robotics Console</span>
-    </div>
-    <span class="topbar-sep" aria-hidden="true"></span>
+    <span class="brand-mark" role="img" aria-label="Agentic Robotics Console" title="Agentic Robotics Console">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M5 21h10v-2h-2v-3.6l4.3-4.3 1.3 1.3 1.4-1.4-4-4-1.4 1.4 1.3 1.3L11.6 14H9.4L7 9.8A2.5 2.5 0 1 0 5 10.4L7.6 15H7v4H5v2Z"/></svg>
+    </span>
     <span class="mission-title" id="mission-title">Aucune mission</span>
+    <span class="topbar-sep" aria-hidden="true"></span>
+    <ul class="status-pills" id="system-status" aria-label="État du système"></ul>
 
     <div class="topbar-right">
       <label class="scenario">
         <span class="sr-only">Scénario</span>
         <select id="scenario-select" aria-label="Scénario"></select>
       </label>
-      <span class="dot-status" data-status="unknown" id="conn-sandbox"><i></i><span>Sandbox inconnue</span></span>
       <button class="btn btn-ghost" id="demo-btn" type="button">Rejouer une démo</button>
       <button class="btn btn-danger" id="estop-btn" type="button">Arrêt d'urgence</button>
     </div>
   </header>
 
   <main class="layout">
-    <!-- Colonne 1 : conversation avec l'agent -->
+    <!-- Gauche : conversation avec l'agent -->
     <section class="panel panel-chat" aria-labelledby="chat-title">
       <header class="panel-head">
         <h2 id="chat-title">Conversation</h2>
@@ -48,47 +45,40 @@
       </form>
     </section>
 
-    <!-- Colonne 2 : simulation & perception, puis raisonnement -->
-    <div class="col-center">
-      <section class="panel panel-vision" aria-labelledby="vision-title">
-        <header class="panel-head">
-          <h2 id="vision-title">Simulation &amp; perception</h2>
-          <div class="vision-tools">
-            <label class="toggle"><input type="checkbox" id="overlay-toggle" checked> Détections</label>
-            <label class="toggle"><input type="checkbox" id="live-toggle" checked> Direct</label>
-            <span class="cam-fps" id="cam-fps">—</span>
-          </div>
-        </header>
-        <div class="vision-body">
+    <!-- Centre : caméra du dessus, caméra pince en incrustation, résultat en bandeau -->
+    <section class="panel panel-vision" aria-labelledby="vision-title">
+      <header class="panel-head">
+        <h2 id="vision-title">Simulation &amp; perception</h2>
+        <div class="vision-tools">
+          <label class="toggle"><input type="checkbox" id="overlay-toggle" checked> Afficher les détections</label>
+          <label class="toggle"><input type="checkbox" id="live-toggle" checked> Flux en direct</label>
+          <span class="cam-fps" id="cam-fps">—</span>
+        </div>
+      </header>
+      <div class="vision-body">
+        <div class="stage" id="stage">
           <figure class="camera camera-main" data-cam="top">
             <img alt="" hidden>
             <div class="camera-empty">Caméra du dessus non connectée</div>
             <div class="camera-overlay"></div>
             <figcaption>Caméra du dessus</figcaption>
           </figure>
-          <figure class="camera camera-side" data-cam="gripper">
+          <figure class="camera camera-pip" data-cam="gripper">
             <img alt="" hidden>
-            <div class="camera-empty">Caméra pince non connectée</div>
-            <figcaption>Caméra pince</figcaption>
+            <div class="camera-empty">Pince non connectée</div>
+            <figcaption>Pince</figcaption>
           </figure>
+          <div class="result" id="mission-result" role="status" hidden></div>
         </div>
-      </section>
+      </div>
+    </section>
 
-      <section class="panel panel-cot" aria-labelledby="cot-title">
-        <header class="panel-head">
-          <h2 id="cot-title">Raisonnement de l'agent</h2>
-          <div class="phase-track" id="phase-track"></div>
-        </header>
-        <ol class="cot-log" id="cot-log" aria-live="polite"></ol>
-      </section>
-    </div>
-
-    <!-- Colonne 3 : plan d'action, puis état du système -->
+    <!-- Droite : plan, raisonnement, robot et scène -->
     <div class="col-right">
       <section class="panel panel-plan" aria-labelledby="plan-title">
         <header class="panel-head">
           <h2 id="plan-title">Plan d'action</h2>
-          <span class="panel-meta" id="plan-meta">Aucun plan</span>
+          <span class="panel-meta" id="plan-meta">En attente</span>
         </header>
         <ol class="stepper" id="plan-steps"></ol>
         <div class="progress">
@@ -97,20 +87,24 @@
         </div>
       </section>
 
-      <section class="panel panel-state" aria-labelledby="state-title">
+      <section class="panel panel-cot" aria-labelledby="cot-title">
         <header class="panel-head">
-          <h2 id="state-title">État du système</h2>
+          <h2 id="cot-title">Raisonnement</h2>
         </header>
-        <dl class="badges" id="system-badges"></dl>
-        <details class="state-more" open>
-          <summary>Scène détectée</summary>
-          <ul class="scene-list" id="scene-list"></ul>
-        </details>
-        <details class="state-more">
-          <summary>Articulations</summary>
+        <ol class="cot-log" id="cot-log" aria-live="polite"></ol>
+      </section>
+
+      <section class="panel panel-world" aria-labelledby="world-title">
+        <header class="panel-head">
+          <h2 id="world-title">Robot &amp; scène</h2>
+          <span class="panel-meta" id="scene-meta"></span>
+        </header>
+        <div class="world-body">
+          <h3>Articulations</h3>
           <ul class="joints" id="joints"></ul>
-        </details>
-        <div class="result" id="mission-result" hidden></div>
+          <h3>Scène détectée</h3>
+          <ul class="scene-list" id="scene-list"></ul>
+        </div>
       </section>
     </div>
   </main>

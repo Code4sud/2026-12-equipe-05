@@ -129,13 +129,28 @@ window.MOCK = (() => {
      ========================================================================= */
 
   const JOINTS = [
-    { name: "shoulder_pan", value: 0.12, min: -1.9, max: 1.9 },
-    { name: "shoulder_lift", value: -0.4, min: -1.7, max: 1.7 },
-    { name: "elbow_flex", value: 0.9, min: -1.6, max: 1.6 },
-    { name: "wrist_flex", value: 0.3, min: -1.6, max: 1.6 },
-    { name: "wrist_roll", value: 0.0, min: -2.7, max: 2.7 },
-    { name: "gripper", value: 0.6, min: 0, max: 1.7 },
+    { name: "shoulder_pan", value: 0, min: -1.9, max: 1.9 },
+    { name: "shoulder_lift", value: -1.0, min: -1.7, max: 1.7 },
+    { name: "elbow_flex", value: 1.4, min: -1.6, max: 1.6 },
+    { name: "wrist_flex", value: 0.6, min: -1.6, max: 1.6 },
+    { name: "wrist_roll", value: 0, min: -2.7, max: 2.7 },
+    { name: "gripper", value: 0.3, min: 0, max: 1.7 },
   ];
+
+  // Postures approximatives du bras, pour que la démo le fasse bouger.
+  const ARM = {
+    home: { shoulder_lift: -1.0, elbow_flex: 1.4, wrist_flex: 0.6 },
+    high: { shoulder_lift: -0.15, elbow_flex: 1.15, wrist_flex: 0.6 },
+    low: { shoulder_lift: 0.65, elbow_flex: 0.35, wrist_flex: 1.05 },
+  };
+  const GRIPPER_OPEN = 1.2;
+  const GRIPPER_CLOSED = 0.25;
+
+  // pan : orientation de la base vers la cible (atan2(y, x) de sa position).
+  function pose(pan, height, gripper, roll = 0) {
+    const values = { ...ARM[height], shoulder_pan: pan, wrist_roll: roll, gripper };
+    return JOINTS.map((joint) => ({ ...joint, value: values[joint.name] }));
+  }
 
   /* =========================================================================
      Démo scénarisée (S3), uniquement pour voir vivre le layout.
@@ -143,146 +158,193 @@ window.MOCK = (() => {
      ========================================================================= */
 
   function DEMO(ui) {
-    return [
-      [0, () => {
-        ui.reset();
-        ui.setMission("S3");
-        ui.setConnection("sandbox", "ok");
-        ui.setSystem({ agent: "idle", robot: "idle", api: "connected" });
-      }],
+    const steps = [];
+    let clock = 0;
 
-      [400, () => {
-        ui.addMessage("user", SCENARIOS[2].prompt);
-      }],
+    // Programme `run` `delayMs` après l'étape précédente.
+    function after(delayMs, run) {
+      clock += delayMs;
+      steps.push([clock, run]);
+    }
 
-      // --- Compréhension ---------------------------------------------------
-      [700, () => {
-        ui.setPhase("understand");
-        ui.setSystem({ agent: "thinking" });
-        ui.addThought("understand", "Consigne reçue, appel du parseur LLM.");
-      }],
+    // Les huit étapes d'un pick and place, avec les postures correspondantes.
+    function pickAndPlace(index, objectPan, destinationPan) {
+      after(700, () => {
+        ui.setActiveAction(index, "approach_object");
+        ui.setJoints(pose(objectPan, "high", GRIPPER_CLOSED, 0.2));
+      });
+      after(700, () => {
+        ui.setActiveAction(index, "open_gripper");
+        ui.setJoints(pose(objectPan, "high", GRIPPER_OPEN, 0.2));
+      });
+      after(700, () => {
+        ui.setActiveAction(index, "grasp_object");
+        ui.setJoints(pose(objectPan, "low", GRIPPER_OPEN, 0.2));
+      });
+      after(600, () => {
+        ui.setJoints(pose(objectPan, "low", GRIPPER_CLOSED, 0.2));
+      });
+      after(600, () => {
+        ui.setActiveAction(index, "lift_object");
+        ui.setJoints(pose(objectPan, "high", GRIPPER_CLOSED));
+      });
+      after(800, () => {
+        ui.setActiveAction(index, "move_to_destination");
+        ui.setJoints(pose(destinationPan, "high", GRIPPER_CLOSED));
+      });
+      after(700, () => {
+        ui.setActiveAction(index, "lower_object");
+        ui.setJoints(pose(destinationPan, "low", GRIPPER_CLOSED));
+      });
+      after(600, () => {
+        ui.setActiveAction(index, "release_object");
+        ui.setJoints(pose(destinationPan, "low", GRIPPER_OPEN));
+      });
+      after(600, () => {
+        ui.setActiveAction(index, "verify_result");
+        ui.setJoints(pose(destinationPan, "high", GRIPPER_CLOSED));
+      });
+    }
 
-      [1400, () => {
-        ui.addThought(
-          "understand",
-          "Objectif : <code>sort_objects</code>, "
-            + "règle : cubes → plateau <code>same_color_as_object</code>."
-        );
-      }],
+    after(0, () => {
+      ui.reset();
+      ui.setMission("S3");
+      ui.setConnection("sandbox", "ok");
+      ui.setSystem({ agent: "idle", robot: "idle" });
+      ui.setJoints(JOINTS);
+    });
 
-      // --- Perception ------------------------------------------------------
-      [1900, () => {
-        ui.setPhase("perceive");
-        ui.addThought("perceive", "Capture caméra du dessus, détection des cubes et plateaux.");
-      }],
+    after(400, () => {
+      ui.addMessage("user", SCENARIOS[2].prompt);
+    });
 
-      [2700, () => {
-        ui.setScene(SCENE);
-        ui.addThought("perceive", "4 objets détectés (3 cubes, 1 balle), 3 plateaux.");
-        ui.addMessage("agent", "J'ai identifié les cubes et les zones de dépôt.");
-      }],
+    // --- Compréhension -----------------------------------------------------
+    after(400, () => {
+      ui.setPhase("understand");
+      ui.setSystem({ agent: "thinking" });
+      ui.addThought("understand", "Consigne reçue, appel du parseur LLM.");
+    });
 
-      [3100, () => {
-        ui.addThought(
-          "perceive",
-          "La balle jaune est ignorée : la règle ne concerne que les cubes.",
-          "warn"
-        );
-      }],
+    after(900, () => {
+      ui.addThought(
+        "understand",
+        "Objectif : <code>sort_objects</code>, "
+          + "règle : cubes → plateau <code>same_color_as_object</code>."
+      );
+    });
 
-      // --- Planification ---------------------------------------------------
-      [3600, () => {
-        ui.setPhase("plan");
-        ui.addThought("plan", "Ordre choisi : du plus proche de la pince au plus éloigné.");
-      }],
+    // --- Perception --------------------------------------------------------
+    after(700, () => {
+      ui.setPhase("perceive");
+      ui.setSystem({ vision: "busy" });
+      ui.addThought("perceive", "Capture caméra du dessus, détection des cubes et plateaux.");
+    });
 
-      [4200, () => {
-        ui.setPlan(PLAN);
-        ui.addThought(
-          "plan",
-          "Plan validé : 3 actions, 24 étapes, toutes dans l'espace de travail.",
-          "ok"
-        );
-        ui.addMessage("agent", "Je prépare les manipulations.");
-      }],
+    after(900, () => {
+      ui.setScene(SCENE);
+      ui.addThought("perceive", "4 objets détectés (3 cubes, 1 balle), 3 plateaux.");
+      ui.addMessage("agent", "J'ai identifié les cubes et les zones de dépôt.");
+    });
 
-      // --- Exécution : cube bleu -------------------------------------------
-      [4800, () => {
-        ui.setPhase("execute");
-        ui.setSystem({ agent: "executing", robot: "moving" });
-        ui.setActiveAction(0, "approach_object");
-        ui.highlight("cube_blue_1");
-        ui.addMessage("agent", "Déplacement du cube bleu en cours.", "progress");
-      }],
+    after(500, () => {
+      ui.addThought(
+        "perceive",
+        "La balle jaune est ignorée : la règle ne concerne que les cubes.",
+        "warn"
+      );
+    });
 
-      [5400, () => {
-        ui.setActiveAction(0, "grasp_object");
-        ui.setJoints(JOINTS.map((joint) => ({ ...joint, value: joint.value + 0.3 })));
-        ui.addThought("execute", "Saisie <code>cube_blue_1</code> à z = 0.010 m.");
-      }],
+    // --- Planification -----------------------------------------------------
+    after(600, () => {
+      ui.setPhase("plan");
+      ui.addThought("plan", "Ordre choisi : du plus proche de la pince au plus éloigné.");
+    });
 
-      [6000, () => {
-        ui.setActiveAction(0, "move_to_destination");
-      }],
+    after(700, () => {
+      ui.setPlan(PLAN);
+      ui.addThought(
+        "plan",
+        "Plan validé : 3 actions, 24 étapes, toutes dans l'espace de travail.",
+        "ok"
+      );
+      ui.addMessage("agent", "Je prépare les manipulations.");
+    });
 
-      [6600, () => {
-        ui.completeAction(0);
-        ui.addThought("verify", "cube_blue_1 détecté sur platform_blue.", "ok");
-      }],
+    // --- Exécution : cube bleu ---------------------------------------------
+    after(600, () => {
+      ui.setPhase("execute");
+      ui.setSystem({ agent: "executing", robot: "moving" });
+      ui.highlight("cube_blue_1");
+      ui.addMessage("agent", "Déplacement du cube bleu en cours.", "progress");
+      ui.addThought("execute", "Approche de <code>cube_blue_1</code> par le dessus.");
+    });
+    pickAndPlace(0, 0.36, -0.31);
+    after(300, () => {
+      ui.completeAction(0);
+      ui.addThought("verify", "cube_blue_1 détecté sur platform_blue.", "ok");
+    });
 
-      // --- Exécution : cube rouge, avec un échec puis une reprise -----------
-      [7000, () => {
-        ui.setActiveAction(1, "approach_object");
-        ui.highlight("cube_red_1");
-        ui.addMessage("agent", "Déplacement du cube rouge en cours.", "progress");
-      }],
+    // --- Exécution : cube rouge, avec un échec puis une reprise ------------
+    after(400, () => {
+      ui.setActiveAction(1, "approach_object");
+      ui.highlight("cube_red_1");
+      ui.setJoints(pose(-0.54, "high", GRIPPER_CLOSED));
+      ui.addMessage("agent", "Déplacement du cube rouge en cours.", "progress");
+    });
+    after(700, () => {
+      ui.addThought(
+        "execute",
+        "MoveIt failed sur l'approche : nouvelle tentative avec une approche plus haute.",
+        "error"
+      );
+      ui.setSystem({ robot: "error" });
+      ui.setJoints(pose(-0.54, "home", GRIPPER_CLOSED));
+    });
+    after(900, () => {
+      ui.setSystem({ robot: "moving" });
+      ui.addThought("execute", "Nouvelle approche réussie.", "ok");
+    });
+    pickAndPlace(1, -0.54, -0.71);
+    after(300, () => {
+      ui.completeAction(1);
+      ui.addThought("verify", "cube_red_1 détecté sur platform_red.", "ok");
+    });
 
-      [7600, () => {
-        ui.addThought(
-          "execute",
-          "MoveIt failed sur l'approche : nouvelle tentative avec une approche plus haute.",
-          "error"
-        );
-        ui.setSystem({ robot: "error" });
-      }],
+    // --- Exécution : cube jaune --------------------------------------------
+    after(400, () => {
+      ui.highlight("cube_yellow_1");
+      ui.addMessage("agent", "Déplacement du cube jaune en cours.", "progress");
+    });
+    pickAndPlace(2, -0.21, 0.39);
+    after(300, () => {
+      ui.completeAction(2);
+      ui.addThought("verify", "cube_yellow_1 détecté sur platform_yellow.", "ok");
+    });
 
-      [8300, () => {
-        ui.setSystem({ robot: "moving" });
-        ui.setActiveAction(1, "release_object");
-      }],
+    // --- Vérification ------------------------------------------------------
+    after(400, () => {
+      ui.setPhase("verify");
+      ui.highlight(null);
+      ui.setSystem({ agent: "verifying", robot: "moving" });
+      ui.setJoints(JOINTS);
+      ui.addThought("verify", "Retour en position repos, nouvelle capture de la scène.");
+    });
 
-      // --- Exécution : cube jaune ------------------------------------------
-      [8900, () => {
-        ui.completeAction(1);
-        ui.setActiveAction(2, "grasp_object");
-        ui.highlight("cube_yellow_1");
-      }],
+    after(1000, () => {
+      ui.setPhase("done");
+      ui.setSystem({ agent: "done", robot: "idle", vision: "ready" });
+      ui.addThought("verify", "3 cubes sur le plateau de leur couleur.", "ok");
+      ui.setResult({
+        status: "success",
+        attempts: 4,
+        last_error: null,
+        explanation: "Les 3 cubes sont sur le plateau de leur couleur. "
+          + "Une reprise sur cube_red_1 après un échec MoveIt.",
+      });
+      ui.addMessage("agent", "Mission terminée : les 3 cubes sont rangés, vérification faite.");
+    });
 
-      [9600, () => {
-        ui.completeAction(2);
-      }],
-
-      // --- Vérification ----------------------------------------------------
-      [9900, () => {
-        ui.setPhase("verify");
-        ui.setSystem({ agent: "verifying", robot: "idle" });
-        ui.addThought("verify", "Nouvelle capture, comparaison avec l'état attendu.");
-      }],
-
-      [10700, () => {
-        ui.setPhase("done");
-        ui.setSystem({ agent: "done" });
-        ui.addThought("verify", "3 cubes sur le plateau de leur couleur.", "ok");
-        ui.setResult({
-          status: "success",
-          attempts: 4,
-          last_error: null,
-          explanation: "Les 3 cubes sont sur le plateau de leur couleur. "
-            + "Une reprise sur cube_red_1 après un échec MoveIt.",
-        });
-        ui.addMessage("agent", "Mission terminée : les 3 cubes sont rangés, vérification faite.");
-      }],
-    ];
+    return steps;
   }
 
   return { SCENARIOS, SCENE, PLAN, JOINTS, DEMO };

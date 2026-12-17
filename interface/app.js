@@ -39,8 +39,21 @@
     verify_result: "contrôle",
   };
 
-  // Badges de l'état du système : pour chaque valeur, un libellé et un ton
-  // (ok, info, warn, error, ou null pour neutre).
+  // Libellés des articulations du SO-101.
+  const JOINT_FR = {
+    shoulder_pan: "Épaule · rotation",
+    shoulder_lift: "Épaule · levée",
+    elbow_flex: "Coude",
+    wrist_flex: "Poignet · flexion",
+    wrist_roll: "Poignet · rotation",
+    gripper: "Pince",
+  };
+
+  // Durée du glissement d'une position d'articulation à la suivante.
+  const JOINT_TWEEN_MS = 650;
+
+  // Pastilles de l'état du système (barre du haut) : pour chaque valeur,
+  // un libellé et un ton (ok, info, warn, error, ou null pour neutre).
   const SYSTEM_BADGES = {
     agent: {
       title: "Agent",
@@ -64,14 +77,6 @@
         unknown: { label: "Inconnu", tone: null },
       },
     },
-    api: {
-      title: "API REST",
-      states: {
-        connected: { label: "Connectée", tone: "ok" },
-        disconnected: { label: "Déconnectée", tone: "error" },
-        unknown: { label: "Inconnue", tone: null },
-      },
-    },
     vision: {
       title: "Vision",
       states: {
@@ -80,12 +85,15 @@
         unknown: { label: "Inconnue", tone: null },
       },
     },
-  };
-
-  const SANDBOX_LABELS = {
-    ok: "Sandbox connectée",
-    error: "Sandbox injoignable",
-    unknown: "Sandbox inconnue",
+    // Connexion à l'API REST de la sandbox (suivie par cameras.js).
+    sandbox: {
+      title: "Sandbox",
+      states: {
+        ok: { label: "Connectée", tone: "ok" },
+        error: { label: "Injoignable", tone: "error" },
+        unknown: { label: "Inconnue", tone: null },
+      },
+    },
   };
 
   const RESULT_TITLES = {
@@ -102,7 +110,7 @@
     scene: null,
     plan: null,
     progress: [], // une entrée par action du plan : { status, step }
-    system: { agent: "idle", robot: "unknown", api: "unknown", vision: "unknown" },
+    system: { agent: "idle", robot: "unknown", vision: "unknown", sandbox: "unknown" },
     phase: null,
     highlightedId: null,
   };
@@ -198,22 +206,9 @@
      Raisonnement
      ========================================================================= */
 
-  function renderPhases() {
-    const activeIndex = state.phase === "done"
-      ? PHASES.length
-      : PHASES.findIndex((phase) => phase.key === state.phase);
-
-    $("#phase-track").innerHTML = PHASES.map((phase, index) => {
-      let cssClass = "";
-      if (index < activeIndex) cssClass = "is-done";
-      if (index === activeIndex) cssClass = "is-active";
-      return `<span class="phase ${cssClass}">${phase.label}</span>`;
-    }).join("");
-  }
-
+  // La phase en cours s'affiche dans le plan d'action (étapes et statut).
   function setPhase(phase) {
     state.phase = phase;
-    renderPhases();
     renderPlan();
   }
 
@@ -307,14 +302,16 @@
 
   function renderSceneList() {
     const list = $("#scene-list");
+    const meta = $("#scene-meta");
     if (!state.scene) {
       list.innerHTML = `<li class="empty">Aucune scène perçue.</li>`;
+      meta.textContent = "";
       return;
     }
 
-    const objectRows = state.scene.objects.map(sceneObjectRow);
-    const platformRows = state.scene.platforms.map(scenePlatformRow);
-    list.innerHTML = [...objectRows, ...platformRows].join("");
+    const { objects, platforms } = state.scene;
+    list.innerHTML = [...objects.map(sceneObjectRow), ...platforms.map(scenePlatformRow)].join("");
+    meta.textContent = `${objects.length} objet(s) · ${platforms.length} plateau(x)`;
   }
 
   function setScene(scene) {
@@ -357,7 +354,10 @@
       img.src = nextFrame.src;
       img.hidden = false;
       placeholder.hidden = true;
-      figure.style.aspectRatio = `${width} / ${height}`;
+
+      // Proportions de la vue ; la caméra du dessus dimensionne toute la scène.
+      figure.style.setProperty("--ar", width / height);
+      if (cam === "top") $("#stage").style.setProperty("--ar", width / height);
 
       // Les détections sont en pixels : on recale si la taille réelle diffère.
       const sizeChanged = width !== topImage.width || height !== topImage.height;
@@ -441,16 +441,32 @@
 
     steps.push({ label: "Vérifier le résultat", status: phaseStatus("verify") });
 
-    $("#plan-steps").innerHTML = steps.map(planStepItem).join("");
+    const list = $("#plan-steps");
+    list.innerHTML = steps.map(planStepItem).join("");
+
+    // Garde l'étape en cours au milieu de la liste quand elle défile.
+    const running = list.querySelector('[data-status="running"]');
+    if (running) {
+      list.scrollTop = running.offsetTop - (list.clientHeight - running.offsetHeight) / 2;
+    }
 
     const doneCount = steps.filter((step) => step.status === "done").length;
     const percent = Math.round((doneCount / steps.length) * 100);
     $("#plan-progress").style.width = `${percent}%`;
     $("#plan-progress-label").textContent = `${percent} %`;
 
-    $("#plan-meta").textContent = state.plan
-      ? `${state.plan.actions.length} action(s)`
-      : "Aucun plan";
+    $("#plan-meta").textContent = planStatusText();
+  }
+
+  // Statut affiché en tête du plan : phase en cours, et nombre d'actions une fois planifié.
+  function planStatusText() {
+    if (state.phase === "done") return "Terminé";
+
+    const phase = PHASES.find((p) => p.key === state.phase);
+    if (!phase) return "En attente";
+
+    const actionCount = state.plan ? ` · ${state.plan.actions.length} action(s)` : "";
+    return `${phase.label}${actionCount}`;
   }
 
   function setPlan(plan) {
@@ -478,47 +494,102 @@
      État du système
      ========================================================================= */
 
-  function badgeRow(key) {
+  function statusPill(key) {
     const badge = SYSTEM_BADGES[key];
     const value = state.system[key];
     const { label, tone } = badge.states[value] || { label: value, tone: null };
     const toneAttribute = tone ? ` data-tone="${tone}"` : "";
 
     return `
-      <dt>${badge.title}</dt>
-      <dd><span class="badge"${toneAttribute}>${escapeHtml(label)}</span></dd>`;
+      <li class="pill"${toneAttribute}>
+        <i></i><span class="pill-title">${badge.title}</span>${escapeHtml(label)}
+      </li>`;
   }
 
   function renderSystem() {
-    $("#system-badges").innerHTML = Object.keys(SYSTEM_BADGES).map(badgeRow).join("");
+    $("#system-status").innerHTML = Object.keys(SYSTEM_BADGES).map(statusPill).join("");
   }
 
+  // changes : { agent, robot, vision, sandbox } (clés de SYSTEM_BADGES)
   function setSystem(changes) {
     Object.assign(state.system, changes);
     renderSystem();
   }
 
-  // status : ok | error | unknown
+  // id : "sandbox" ; status : ok | error | unknown
   function setConnection(id, status) {
-    const pill = $(`#conn-${id}`);
-    pill.dataset.status = status;
-    pill.querySelector("span").textContent = SANDBOX_LABELS[status] || SANDBOX_LABELS.unknown;
+    setSystem({ [id]: status });
   }
 
-  function jointRow(joint) {
-    const percent = ((joint.value - joint.min) / (joint.max - joint.min)) * 100;
+  /* =========================================================================
+     Articulations : chaque nouvelle position glisse depuis la précédente
+     ========================================================================= */
 
-    return `
-      <li>
-        <span class="name">${joint.name}</span>
-        <span class="bar"><span style="left: ${percent}%"></span></span>
-        <span class="meta">${joint.value.toFixed(2)}</span>
-      </li>`;
+  const shownJoints = {}; // nom → valeur affichée (radians)
+  let jointFrame = null;
+
+  function jointPercent(joint, value) {
+    const percent = ((value - joint.min) / (joint.max - joint.min)) * 100;
+    return Math.min(100, Math.max(0, percent));
   }
 
+  function renderJointRows(joints) {
+    $("#joints").innerHTML = joints.map((joint) => `
+      <li data-joint="${escapeHtml(joint.name)}">
+        <span class="name">${escapeHtml(JOINT_FR[joint.name] || joint.name)}</span>
+        <span class="bar"><span class="fill"></span><span class="knob"></span></span>
+        <span class="meta"></span>
+      </li>`).join("");
+  }
+
+  // Barre remplie depuis le zéro de l'articulation jusqu'à la valeur.
+  function drawJoint(joint, value) {
+    const row = $(`#joints [data-joint="${joint.name}"]`);
+    if (!row) return;
+
+    const percent = jointPercent(joint, value);
+    const zero = jointPercent(joint, 0);
+    const fill = row.querySelector(".fill");
+    fill.style.left = `${Math.min(zero, percent)}%`;
+    fill.style.width = `${Math.abs(percent - zero)}%`;
+    row.querySelector(".knob").style.left = `${percent}%`;
+
+    const degrees = Math.round((value * 180) / Math.PI);
+    row.querySelector(".meta").textContent = `${degrees}°`;
+  }
+
+  // joints : [{ name, value, min, max }], valeurs en radians.
   function setJoints(joints) {
-    $("#joints").innerHTML = joints.map(jointRow).join("");
+    const knownRows = joints.every((joint) => $(`#joints [data-joint="${joint.name}"]`));
+    if (!knownRows) renderJointRows(joints);
+
+    const start = Object.fromEntries(
+      joints.map((joint) => [joint.name, shownJoints[joint.name] ?? joint.value])
+    );
+    const startedAt = performance.now();
+
+    cancelAnimationFrame(jointFrame);
+
+    function frame(now) {
+      const t = Math.min(1, (now - startedAt) / JOINT_TWEEN_MS);
+      const eased = 1 - (1 - t) ** 3;
+
+      joints.forEach((joint) => {
+        const from = start[joint.name];
+        const value = from + (joint.value - from) * eased;
+        shownJoints[joint.name] = value;
+        drawJoint(joint, value);
+      });
+
+      if (t < 1) jointFrame = requestAnimationFrame(frame);
+    }
+
+    jointFrame = requestAnimationFrame(frame);
   }
+
+  /* =========================================================================
+     Résultat : bandeau par-dessus la caméra
+     ========================================================================= */
 
   // Affiche un MissionResult.
   function setResult(result) {
@@ -566,7 +637,6 @@
     renderOverlay();
     renderSceneList();
     renderPlan();
-    renderPhases();
     setSystem({ agent: "idle", vision: "unknown" });
   }
 

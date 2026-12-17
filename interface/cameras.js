@@ -34,13 +34,12 @@
     { cam: "gripper", route: ROUTES.gripper_rgb, timer: null },
   ];
 
-  // Met à jour la pastille et le badge API après chaque image.
+  // Met à jour la pastille « Sandbox » après chaque image.
   // On ne passe en erreur qu'après plusieurs échecs de suite.
   function markConnection(ok) {
     if (ok) {
       failCount = 0;
       ui.setConnection("sandbox", "ok");
-      ui.setSystem({ api: "connected" });
     } else {
       failCount += 1;
     }
@@ -48,7 +47,6 @@
     const isDown = failCount >= FAILS_BEFORE_ERROR;
     if (isDown) {
       ui.setConnection("sandbox", "error");
-      ui.setSystem({ api: "disconnected" });
     }
 
     // Image figée grisée tant que la sandbox ne répond plus.
