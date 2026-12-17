@@ -46,6 +46,20 @@ JOINT_LIMITS = {
 GRIPPER_LIMIT = (0.0, 94.9)
 GRIPPER_DEFAULT = 17.0
 
+# Contrôle de la pince après un mouvement (degrés). Mesuré : cible 20 atteinte
+# à 20,0. Une fermeture qui s'arrête au moins GRIPPER_MIN_TRAVEL avant la
+# cible, après avoir bougé, signale un objet entre les mâchoires.
+GRIPPER_TOLERANCE = float(os.environ.get("GRIPPER_TOLERANCE", "2.0"))
+GRIPPER_MIN_TRAVEL = float(os.environ.get("GRIPPER_MIN_TRAVEL", "5.0"))
+
+# Suivi de l'angle : la pince met ~5 s pour 50 degrés et l'API signale le
+# mouvement avec retard. Angle figé = variation <= GRIPPER_STEADY_DEG sur
+# GRIPPER_STEADY_READS lectures ; sans départ après GRIPPER_START_TIMEOUT s,
+# la commande est jugée sans effet.
+GRIPPER_STEADY_DEG = float(os.environ.get("GRIPPER_STEADY_DEG", "0.3"))
+GRIPPER_STEADY_READS = int(os.environ.get("GRIPPER_STEADY_READS", "4"))
+GRIPPER_START_TIMEOUT = float(os.environ.get("GRIPPER_START_TIMEOUT", "3.0"))
+
 # Noms des articulations manipulées par move_joints(), dans l'ordre.
 JOINT_NAMES = tuple(JOINT_LIMITS)
 
