@@ -170,6 +170,13 @@ class _RobotMission:
         # Caméra pince lue par la vérification de #10 : aucun mouvement.
         return self.api.get_image(vue)
 
+    # Lectures seules utilisées par le contrôleur pour éviter des gestes inutiles.
+    def gripper_angle(self) -> float:
+        return self.api.gripper_angle()
+
+    def get_state(self) -> dict:
+        return self.api.get_state()
+
 
 class _AgentInterface(Agent):
     """Relie la réponse HTTP à la précision gardée en mémoire par l'agent."""

@@ -61,6 +61,18 @@ GRIPPER_OPEN_TOLERANCE = float(os.environ.get("GRIPPER_OPEN_TOLERANCE", "6.0"))
 # stabilisation après un chargement ou un arrêt) au lieu d'un refus immédiat.
 READY_TIMEOUT = float(os.environ.get("SANDBOX_READY_TIMEOUT", "15.0"))
 
+# Attente après un mouvement. Mesuré le 2026-12-17 : le POST d'un mouvement
+# rend la main quand MoveIt a fini (final_joints_deg déjà à la cible), puis
+# l'état publié converge lentement (≈ 5 s pour le dernier degré) et la pince
+# met ≈ 12 s à repasser « au repos ». La sandbox accepte l'ordre suivant
+# pendant cette convergence. « tolerance » attend d'être à JOINT_SETTLE_DEG de
+# la cible (au plus SETTLE_TIMEOUT s) ; « idle » rétablit l'attente complète.
+WAIT_MODE = os.environ.get("SANDBOX_WAIT", "tolerance")
+if WAIT_MODE not in ("tolerance", "idle"):
+    raise ValueError("SANDBOX_WAIT doit valoir tolerance ou idle")
+JOINT_SETTLE_DEG = float(os.environ.get("JOINT_SETTLE_DEG", "1.5"))
+SETTLE_TIMEOUT = float(os.environ.get("SETTLE_TIMEOUT", "4.0"))
+
 # Suivi de l'angle : la pince met ~5 s pour 50 degrés et l'API signale le
 # mouvement avec retard. Angle figé = variation <= GRIPPER_STEADY_DEG sur
 # GRIPPER_STEADY_READS lectures ; sans départ après GRIPPER_START_TIMEOUT s,
@@ -183,7 +195,10 @@ if GRASP_MODE not in ("pose", "joints"):
     raise ValueError("GRASP_MODE doit valoir pose ou joints")
 
 GRASP_MAX_TILT_DEG = float(os.environ.get("GRASP_MAX_TILT_DEG", "45"))
-GRASP_STEP_M = float(os.environ.get("GRASP_STEP_M", "0.015"))
+# Une descente de 4,5 cm en un seul move_joints s'écarte d'au plus ~1,4 mm de
+# la verticale (interpolation articulaire, calculée sur 25 à 38 cm de portée) ;
+# chaque pas coûte ≈ 5 s de planification côté sandbox.
+GRASP_STEP_M = float(os.environ.get("GRASP_STEP_M", "0.06"))
 # Décalage signé du centre de prise ouvert le long de +X de gripper_frame_link.
 # Valeur initiale à mesurer pour GRIPPER_OPEN et la taille de cube utilisée.
 OPEN_JAW_OFFSET_M = float(os.environ.get("OPEN_JAW_OFFSET_M", "0"))

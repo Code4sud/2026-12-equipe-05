@@ -27,6 +27,7 @@ from config.settings import (
     GRASP_Z_SMALL,
     GRIPPER_GRASP,
     GRIPPER_OPEN,
+    GRIPPER_OPEN_TOLERANCE,
     MAX_PLAN_STEPS,
     OBSERVE_PAN_DEG,
     PLACE_Z,
@@ -85,6 +86,35 @@ def _move(api: SandboxClient, x: float, y: float, z: float) -> None:
 
 def _gripper(api: SandboxClient, value: float) -> Any:
     return api.move_gripper(gripper=value)
+
+
+def _open_if_needed(api: SandboxClient) -> Any:
+    """Ouvre la pince, sauf si elle l'est déjà assez (≈ 7 s d'économie)."""
+    angle = _read(api, "gripper_angle")
+    if angle is not None and angle >= GRIPPER_OPEN - GRIPPER_OPEN_TOLERANCE:
+        return {"gripper": angle, "skipped": True}
+    return _gripper(api, GRIPPER_OPEN)
+
+
+def _read(api: Any, name: str) -> Any:
+    """Lecture facultative (``gripper_angle``, ``get_state``) : None si absente ou en panne."""
+    reader = getattr(api, name, None)
+    if reader is None:
+        return None
+    try:
+        return reader()
+    except Exception:  # noqa: BLE001 - une lecture ratée ne doit pas bloquer le geste
+        return None
+
+
+def _near_safe_pose(api: Any, tolerance_m: float = 0.02) -> bool:
+    """Vrai si la pince est déjà à la pose de sécurité (repli inutile)."""
+    state = _read(api, "get_state")
+    try:
+        pose = state["pose"]["data"]
+        return all(abs(float(pose[k]) - float(v)) <= tolerance_m for k, v in zip("xyz", SAFE_POSE))
+    except (TypeError, KeyError, ValueError):
+        return False
 
 
 def _joint_moves(api: SandboxClient, path: Sequence[dict[str, float]]) -> None:
@@ -159,7 +189,7 @@ def execute_pick(
         approach = descent = retry_up = retry_down = ascent = None
 
     travel("approach", approach_z, approach)
-    step("open", f"pince {GRIPPER_OPEN:.1f}°", _gripper, api, GRIPPER_OPEN)
+    step("open", f"pince {GRIPPER_OPEN:.1f}°", _open_if_needed, api)
     travel("lower", z, descent)
     closure = None
 
@@ -218,8 +248,9 @@ def execute_place(
 def clear_view(api: SandboxClient, *, observer=None) -> None:
     """Sort le bras de l'image du dessus : il remonte, puis tourne sur le côté."""
     x, y, z = (float(v) for v in SAFE_POSE)
-    _run(api, {"action": "retract", "detail": f"({x:.3f}, {y:.3f}, {z:.3f})"},
-         observer, _move, api, x, y, z)
+    if not _near_safe_pose(api):  # déjà replié après un dépôt : ≈ 5 s d'économie
+        _run(api, {"action": "retract", "detail": f"({x:.3f}, {y:.3f}, {z:.3f})"},
+             observer, _move, api, x, y, z)
     check_limits({"shoulder_pan": OBSERVE_PAN_DEG})
     _run(api, {"action": "clear_view", "detail": {"shoulder_pan": OBSERVE_PAN_DEG}},
          observer, lambda: api.move_joints(shoulder_pan=OBSERVE_PAN_DEG))

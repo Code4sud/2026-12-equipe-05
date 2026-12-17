@@ -670,7 +670,8 @@ def test_prise_ratee_reessaie_avant_la_levee_et_le_depot():
     close = api.calls.index(("move_gripper", {"gripper": GRIPPER_GRASP}))
     grasp_z = api.calls[close - 1][1]["z"]
     assert api.calls[close + 1] == ("move_gripper", {"gripper": GRIPPER_OPEN})
-    assert api.calls[close + 2][1]["z"] == pytest.approx(grasp_z + GRASP_STEP_M)
+    # On remonte d'un pas de descente, sans dépasser la hauteur d'approche.
+    assert api.calls[close + 2][1]["z"] == pytest.approx(min(APPROACH_Z, grasp_z + GRASP_STEP_M))
     assert api.calls[close + 3][1]["z"] == pytest.approx(grasp_z)
     assert api.calls[close + 4] == ("move_gripper", {"gripper": GRIPPER_GRASP})
 

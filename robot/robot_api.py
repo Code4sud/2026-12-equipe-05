@@ -28,7 +28,10 @@ from config.settings import (
     GRIPPER_TOLERANCE,
     HTTP_TIMEOUT,
     IDLE_TIMEOUT,
+    JOINT_SETTLE_DEG,
     READY_TIMEOUT,
+    SETTLE_TIMEOUT,
+    WAIT_MODE,
     JOINT_LIMITS,
     POSE_LIMITS,
     POLL_INTERVAL,
@@ -154,6 +157,10 @@ class SandboxClient:
         state = self.get_state()
         if not state["status"]["connected"]:
             raise NotReadyError("robot non connecté : commande refusée")
+        if WAIT_MODE == "tolerance":
+            # La sandbox accepte un ordre pendant la fin de convergence du
+            # précédent : seul compte que le robot soit connecté.
+            return
         move = state["move"]["data"]
         if not any(
             (
@@ -250,8 +257,32 @@ class SandboxClient:
                 error_code=body.get("error_code"),
             )
         if wait:
-            self.wait_until_idle()
+            self._wait_motion(body)
         return body
+
+    def _wait_motion(self, body: Dict[str, Any]) -> None:
+        """Après un POST de mouvement réussi : à la tolérance près, ou au repos."""
+        final = body.get("final_joints_deg")
+        if WAIT_MODE == "tolerance" and isinstance(final, dict) and final:
+            self._wait_joints(final)
+        else:
+            self.wait_until_idle()
+
+    def _wait_joints(self, final: Dict[str, Any]) -> None:
+        """Attend que l'état publié soit à JOINT_SETTLE_DEG des angles finaux.
+
+        Le POST a déjà confirmé le mouvement : passé SETTLE_TIMEOUT, on rend
+        la main sans erreur (seule la fin de convergence manque).
+        """
+        targets = {k: float(v) for k, v in final.items() if isinstance(v, (int, float))}
+        deadline = time.monotonic() + SETTLE_TIMEOUT
+        while True:
+            joints = self.get_state()["joints"]["data"]
+            if all(abs(float(joints.get(k, v)) - v) <= JOINT_SETTLE_DEG for k, v in targets.items()):
+                return
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(self.poll_interval)
 
     def move_joints(self, wait: bool = True, **targets: float) -> Dict[str, Any]:
         """Déplace les articulations cibles (degrés), hors gripper.
@@ -272,7 +303,7 @@ class SandboxClient:
                 error_code=body.get("error_code"),
             )
         if wait:
-            self.wait_until_idle()
+            self._wait_motion(body)
         return body
 
     def move_gripper(self, gripper: float, wait: bool = True) -> Dict[str, Any]:
@@ -298,20 +329,21 @@ class SandboxClient:
         # Une ouverture presque complète suffit : la fin de course est lente.
         opened = not closing and angle >= gripper - GRIPPER_OPEN_TOLERANCE
         if reached or opened:
-            # Cible atteinte : l'API finit la convergence avant de repasser au
-            # repos, et refuserait la commande suivante d'ici là.
-            try:
-                self.wait_until_idle()
-            except MotionFailedError:
-                pass  # l'angle fait foi (ex. « Action canceled » d'une commande précédente)
+            if WAIT_MODE == "idle":
+                # Attente complète : l'état repasse au repos ≈ 12 s plus tard.
+                try:
+                    self.wait_until_idle()
+                except MotionFailedError:
+                    pass  # l'angle fait foi (ex. « Action canceled » d'une commande précédente)
             return {**body, "gripper": angle}
         if closing and angle <= start - GRIPPER_MIN_TRAVEL:
             # Pince bloquée avant la cible : un objet est entre les mâchoires.
             # Elle peut rester « en cours » tant qu'elle serre : attente courte.
-            try:
-                self.wait_until_idle(timeout=GRIPPER_START_TIMEOUT)
-            except (MotionFailedError, TimeoutError):
-                pass
+            if WAIT_MODE == "idle":
+                try:
+                    self.wait_until_idle(timeout=GRIPPER_START_TIMEOUT)
+                except (MotionFailedError, TimeoutError):
+                    pass
             return {**body, "gripper": angle, "blocked": True}
         raise MotionFailedError(
             status="gripper_mismatch",
@@ -330,9 +362,13 @@ class SandboxClient:
         deadline = began + self.idle_timeout
         previous: Optional[float] = None
         steady = 0
+        opening = target > start
         while True:
             angle = self.gripper_angle()
             if abs(angle - target) <= GRIPPER_TOLERANCE:
+                return angle
+            # Ouverture assez large : inutile d'attendre la fin de course lente.
+            if opening and WAIT_MODE == "tolerance" and angle >= target - GRIPPER_OPEN_TOLERANCE:
                 return angle
             moved = abs(angle - start) > GRIPPER_STEADY_DEG
             if previous is not None and abs(angle - previous) <= GRIPPER_STEADY_DEG:

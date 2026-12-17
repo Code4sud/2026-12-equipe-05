@@ -6,6 +6,12 @@ import robot.robot_api as robot_api
 from robot.robot_api import MotionFailedError, SandboxClient, SandboxError
 
 
+@pytest.fixture
+def mode_idle(monkeypatch):
+    """Ancienne attente complète (SANDBOX_WAIT=idle)."""
+    monkeypatch.setattr(robot_api, "WAIT_MODE", "idle")
+
+
 @pytest.fixture(autouse=True)
 def fast_start_timeout(monkeypatch):
     monkeypatch.setattr(robot_api, "GRIPPER_START_TIMEOUT", 0.05)
@@ -79,7 +85,7 @@ def test_other_http_errors_still_raise():
         api.move_gripper(60.0)
 
 
-def test_slow_gripper_that_starts_late_is_followed_to_the_target():
+def test_slow_gripper_that_starts_late_is_followed_to_the_target(mode_idle):
     # Constaté : l'angle ne bouge pas tout de suite, puis ~10 degrés par seconde.
     api = FakeSandbox(start=10.0, trajectory=[10.0, 10.0, 10.0, 15.0, 30.0, 45.0, 56.5, 59.9])
     assert api.move_gripper(60.0)["gripper"] == 59.9
@@ -177,7 +183,7 @@ def test_settling_times_out_if_the_arm_never_stops():
         api.wait_until_settled(timeout=0.05)
 
 
-def test_opening_nearly_complete_is_accepted():
+def test_opening_nearly_complete_is_accepted(mode_idle):
     # Constaté en démo : ouverture vers 60 jugée figée à 58 en fin de course lente.
     api = FakeSandbox(start=17.0, trajectory=[40.0, 55.0] + [57.96] * 10)
     assert api.move_gripper(60.0)["gripper"] == pytest.approx(57.96)
@@ -206,13 +212,59 @@ class BusySandbox(SandboxClient):
         }}}
 
 
-def test_ensure_ready_waits_for_the_arm_to_free_up():
+def test_ensure_ready_waits_for_the_arm_to_free_up(mode_idle):
     api = BusySandbox(busy_reads=5)
     api.ensure_ready(timeout=2)
     assert api.reads > 5
 
 
-def test_ensure_ready_refuses_an_arm_that_stays_busy():
+def test_ensure_ready_refuses_an_arm_that_stays_busy(mode_idle):
     api = BusySandbox(busy_reads=10**9)
     with pytest.raises(robot_api.NotReadyError, match="robot occupé"):
         api.ensure_ready(timeout=0.05)
+
+
+# --- attente à la tolérance près (SANDBOX_WAIT=tolerance, par défaut) ---------
+
+
+def test_tolerance_ensure_ready_does_not_wait_for_the_convergence_tail():
+    # Mesuré : la sandbox accepte un ordre pendant la fin de convergence.
+    api = BusySandbox(busy_reads=10**9)
+    api.ensure_ready(timeout=0.05)
+    assert api.reads == 1
+
+
+def test_tolerance_opening_returns_as_soon_as_wide_enough():
+    api = FakeSandbox(start=17.0, trajectory=[30.0, 45.0, 55.0, 57.0, 58.0, 59.0, 59.5, 60.0])
+    angle = api.move_gripper(60.0)["gripper"]
+    assert 60.0 - robot_api.GRIPPER_OPEN_TOLERANCE <= angle < 60.0
+    assert api.trajectory  # la fin de course n'a pas été attendue
+
+
+class SettlingJoints(SandboxClient):
+    """POST réussi avec final_joints_deg ; l'état publié converge lentement."""
+
+    def __init__(self, readings):
+        super().__init__(base_url="http://fake", poll_interval=0)
+        self.readings = list(readings)
+        self.reads = 0
+
+    def _request(self, method, path, **kwargs):
+        class Response:
+            def json(self):
+                return {"success": True, "final_joints_deg": {"shoulder_pan": 94.0}}
+
+        return Response()
+
+    def get_state(self):
+        self.reads += 1
+        pan = self.readings.pop(0) if self.readings else 93.99
+        return {"status": {"connected": True}, "joints": {"data": {"shoulder_pan": pan}},
+                "move": {"data": {**_move_data(True), "state": "succeeded"}}}
+
+
+def test_tolerance_joint_move_returns_once_within_settle_degrees():
+    api = SettlingJoints([90.0, 91.5, 92.6, 93.0, 93.5, 93.8, 93.9])
+    api.move_joints(shoulder_pan=94.0)
+    # ensure_ready lit 90.0 ; 91.5 est encore loin ; 92.6 est à 1,5° près.
+    assert api.reads == 3
