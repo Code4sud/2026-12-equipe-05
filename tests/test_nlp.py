@@ -173,6 +173,71 @@ def test_second_followup_sets_the_destination():
     assert checked.clarification_needed is None
 
 
+def test_followup_never_returns_an_invalid_instruction():
+    memory = ConversationMemory()
+    memory.remember(parse_instruction("Dépose le cube rouge"))
+
+    resolved = memory.resolve("le grand")
+
+    Instruction.model_validate(resolved.model_dump())
+    assert resolved.object.size == "large"
+    assert resolved.clarification_needed == "Où dois-je le déposer ?"
+
+
+def test_unclear_answer_keeps_the_question():
+    memory = ConversationMemory()
+    asked = detect_ambiguity(parse_instruction("Déplace le cube rouge."), TWO_REDS)
+    memory.remember(asked)
+
+    resolved = memory.resolve("je sais pas")
+
+    assert resolved.clarification_needed == asked.clarification_needed
+
+
+def test_followup_with_scene_asks_what_is_still_missing():
+    memory = ConversationMemory()
+    memory.remember(detect_ambiguity(parse_instruction("Déplace le cube rouge."), TWO_REDS))
+
+    resolved = memory.resolve("le grand", TWO_REDS)
+
+    assert resolved.object.size == "large"
+    assert resolved.clarification_needed == "Où dois-je le déposer ?"
+
+
+# --- formulations piégeuses -------------------------------------------------------
+
+
+def test_ball_keeps_its_size():
+    instruction = parse_instruction("Prends la petite balle jaune.")
+    assert instruction.object.type == "ball"
+    assert instruction.object.size == "small"
+    assert instruction.object.color == "yellow"
+
+
+def test_beside_a_tray_is_asked_not_guessed():
+    instruction = parse_instruction("Pose le cube bleu à gauche du plateau rouge.")
+    assert instruction.destination is None
+    assert "plateau" in instruction.clarification_needed
+    checked = detect_ambiguity(instruction, SCENE_S1)
+    assert checked.clarification_needed == instruction.clarification_needed
+
+
+def test_which_one_question_is_built_from_the_scene():
+    balls = Scene.model_validate(
+        {
+            "objects": [
+                {"id": "b1", "type": "ball", "color": "yellow", "size": "large"},
+                {"id": "b2", "type": "ball", "color": "yellow", "size": "small"},
+            ],
+            "platforms": [],
+        }
+    )
+    instruction = detect_ambiguity(parse_instruction("Prends la balle jaune."), balls)
+    assert instruction.clarification_needed == (
+        "J'ai vu deux balles jaunes, une petite et une grande. Laquelle dois-je prendre ?"
+    )
+
+
 # --- modèle, réponses figées -----------------------------------------------------
 
 

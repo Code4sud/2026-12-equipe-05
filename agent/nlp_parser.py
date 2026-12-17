@@ -41,6 +41,8 @@ _COLOR_FR = {
 _COLOR_TO_FR = {"blue": "bleu", "red": "rouge", "yellow": "jaune"}
 _SIZE_FR = {"grand": "large", "grande": "large", "petit": "small", "petite": "small"}
 _SIZE_TO_FR = {"large": "grand", "small": "petit"}
+_SIZE_FEM = {"large": "grande", "small": "petite"}
+_COUNT_FR = {2: "deux", 3: "trois", 4: "quatre", 5: "cinq", 6: "six"}
 _KNOWN_COLORS = {"blue", "red", "yellow"}
 
 _SCHEMA_HINT = """
@@ -87,7 +89,7 @@ def parse_instruction(
 
 def parse_french(phrase: str) -> Instruction:
     """Parseur déterministe des consignes du défi et des précisions courtes."""
-    text = _normalize(phrase)
+    text = normalize(phrase)
     if not text:
         raise InstructionParseError("consigne vide")
 
@@ -129,10 +131,12 @@ def detect_ambiguity(instruction: Instruction, scene: Scene) -> Instruction:
         if not found:
             return _ask(instruction, _missing_object(selector))
         if needs_one and len(found) > 1:
-            return _ask(instruction, _which_object(found))
+            return _ask(instruction, _which_object(found, instruction.action))
         if instruction.action == "move_object":
             if instruction.destination is None:
-                return _ask(instruction, "Où dois-je le déposer ?")
+                return instruction if instruction.clarification_needed else _ask(
+                    instruction, "Où dois-je le déposer ?"
+                )
             if not _matching_platforms(scene, instruction.destination, found):
                 return _ask(instruction, _missing_platform(instruction.destination))
         if instruction.clarification_needed:
@@ -206,19 +210,37 @@ def _missing_object(selector: ObjectSelector) -> str:
     return f"Je ne vois aucun {' '.join(parts)}."
 
 
-def _which_object(found: list[SceneObject]) -> str:
-    sizes = {obj.size for obj in found}
+def _which_object(found: list[SceneObject], action: str) -> str:
+    verb = "déplacer" if action == "move_object" else "prendre"
+    balls = all(obj.type == "ball" for obj in found)
+    which = "Laquelle" if balls else "Lequel"
     colors = {obj.color for obj in found}
-    if colors == {"red"} and sizes == {"small", "large"}:
-        return "J'ai vu deux cubes rouges, un petit et un grand. Lequel dois-je déplacer ?"
+    sizes = [obj.size for obj in found]
+    same_kind = balls or all(obj.type == "cube" for obj in found)
+    if same_kind and len(colors) == 1 and None not in colors and _distinct(sizes):
+        kind = "balles" if balls else "cubes"
+        count = _COUNT_FR.get(len(found), str(len(found)))
+        article = "une" if balls else "un"
+        ordered = sorted(sizes, key=lambda size: size != "small")
+        details = " et ".join(f"{article} {_size_word(size, balls)}" for size in ordered)
+        color = _COLOR_TO_FR[found[0].color] + "s"
+        return f"J'ai vu {count} {kind} {color}, {details}. {which} dois-je {verb} ?"
     details = ", ".join(_describe(obj) for obj in found)
-    return f"J'en vois plusieurs : {details}. Lequel dois-je prendre ?"
+    return f"J'en vois plusieurs : {details}. {which} dois-je {verb} ?"
+
+
+def _distinct(sizes: list[str | None]) -> bool:
+    return None not in sizes and len(set(sizes)) == len(sizes)
+
+
+def _size_word(size: str, feminine: bool) -> str:
+    return _SIZE_FEM[size] if feminine else _SIZE_TO_FR[size]
 
 
 def _describe(obj: SceneObject) -> str:
     words = []
     if obj.size:
-        words.append(_SIZE_TO_FR[obj.size])
+        words.append(_size_word(obj.size, obj.type == "ball"))
     words.append("balle" if obj.type == "ball" else "cube")
     if obj.color:
         words.append(_COLOR_TO_FR[obj.color])
@@ -250,7 +272,7 @@ def _load_json(raw: str) -> object:
     return json.loads(text[start : end + 1])
 
 
-def _normalize(phrase: str) -> str:
+def normalize(phrase: str) -> str:
     text = unicodedata.normalize("NFD", phrase.lower())
     text = "".join(ch for ch in text if unicodedata.category(ch) != "Mn")
     text = text.replace("'", "'").replace("'", " ")
@@ -407,11 +429,13 @@ def _pick_or_move(text: str) -> Instruction | None:
     size_word = r"(grand|grande|petit|petite)"
     color_word = r"(bleu|bleue|rouge|jaune)"
     described = re.search(
-        rf"(?:le|la)\s+(?:({size_word})\s+)?(?:cube\s+)?{color_word}",
+        rf"\b(?:le|la)\s+(?:({size_word})\s+)?(?:(?:cube|balle)\s+)?{color_word}",
         text,
     )
     if described is None or "cube" not in text and "balle" not in text:
-        described = re.search(rf"(?:le|la)\s+({size_word})\s+cube\s+{color_word}", text)
+        described = re.search(
+            rf"\b(?:le|la)\s+({size_word})\s+(?:cube|balle)\s+{color_word}", text
+        )
     if described is None:
         return None
 
@@ -423,6 +447,13 @@ def _pick_or_move(text: str) -> Instruction | None:
 
     if text.startswith("prends") or text.startswith("prend ") or " prend " in f" {text} ":
         return Instruction(action="pick_object", object=selector)
+
+    if re.search(r"a (?:gauche|droite) du plateau", text):
+        return Instruction(
+            action="move_object",
+            object=selector,
+            clarification_needed="Je ne dépose que sur un plateau. Sur lequel dois-je le poser ?",
+        )
 
     side = None
     if "de droite" in text or "a droite" in text:
