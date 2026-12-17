@@ -43,12 +43,21 @@ export function convertirToolLog({ index, name, arguments: args, result, error }
         },
         { type: "command_result", command_id: id, success: !error, error_message: error },
       ];
-    case "verify_result":
+    case "clear_view":
+      // Le bras sort de l'image avant une photo (#10) : un vrai mouvement.
+      return [
+        { type: "command", id, step: "clear_view", tool: "clear_view", args: {} },
+        { type: "command_result", command_id: id, success: !error, error_message: error },
+      ];
+    case "verify_result": {
+      const ok = !error && result?.status === "success";
       return [{
         type: "verification", check: "mission_result",
         expected: result?.expected, observed: result?.observed,
-        ok: !error && result?.status === "success", error_message: error,
+        // En cas d'échec, le vérificateur de #10 dit pourquoi dans last_error.
+        ok, error_message: error || (ok ? undefined : result?.last_error),
       }];
+    }
     case "ask_clarification":
       return [];
     case "observe_scene":

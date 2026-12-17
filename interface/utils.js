@@ -14,6 +14,7 @@ export const STEP_FR = {
   lower_object: "descente",
   release_object: "dépôt",
   verify_result: "contrôle",
+  clear_view: "vue dégagée",
 };
 
 export function currentTime() {
