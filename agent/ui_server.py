@@ -22,7 +22,8 @@ L'agent est ``idle`` sans résultat, ``thinking`` pendant une mission et
 ``waiting_user``, ``done`` ou ``error``. Le robot est ``idle`` hors mouvement
 et ``moving`` pendant une commande. Un échec de commande donne ``error``.
 Un arrêt confirmé donne ``stopped`` jusqu'au prochain chargement réussi.
-La vision est ``ready`` dès qu'une scène existe, ``unknown`` sinon.
+La vision est ``ready`` dès qu'une scène existe (la dernière observée pendant
+un mouvement), ``unknown`` sinon.
 """
 
 from __future__ import annotations
@@ -382,7 +383,10 @@ class _Interface:
         self._publier_fin_mission()
         en_mission = self.thread_mission is not None
         agent = self.agent
-        scene, plan, resultat = agent.scene, agent.plan, agent.result
+        # Pendant un mouvement, l'agent périme sa photo (#10) : on affiche la
+        # dernière scène observée tant qu'aucune nouvelle n'est prise.
+        scene = agent.scene if agent.scene is not None else agent.scene_before
+        plan, resultat = agent.plan, agent.result
         # Le thread de mission ajoute les lignes au journal. La copie donne un
         # même instantané pour le calcul de next et le découpage de la réponse.
         journal = agent.journal.copy()
@@ -474,6 +478,7 @@ class _Interface:
 
         agent.reponse = reponse
         agent.scene = agent.plan = agent.plan_id = None
+        agent.scene_before = agent.executed_plan = None
         agent._plans.clear()
         agent.result = None
         agent.attempts = 0
@@ -511,6 +516,7 @@ class _Interface:
             del agent.memory.turns[nb_tours:]
             agent.memory.pending = attente
             agent.scene = agent.plan = agent.plan_id = None
+            agent.scene_before = agent.executed_plan = None
             agent._plans.clear()
 
         niveaux = (("Oreus", self.model_factory), ("Gemini", self.fallback_model_factory))
