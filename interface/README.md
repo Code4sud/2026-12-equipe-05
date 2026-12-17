@@ -6,7 +6,16 @@ HTML, CSS et JS sans dépendance ni build. La page est `index.html` à la racine
 python3 -m http.server 8765   # depuis la racine du dépôt
 ```
 
-Puis ouvrir http://127.0.0.1:8765. « Rejouer une démo » joue une mission S3 scénarisée.
+Puis ouvrir http://127.0.0.1:8765.
+
+## Rejouer une démo
+
+Choisir **S1** ou **S3** dans le menu, puis cliquer sur **Rejouer une démo**. La démo utilise la consigne du scénario. Pour « Mission libre » et les scénarios sans démo, le menu bascule sur S3. Changer de scénario interrompt la lecture et efface le journal précédent.
+
+- **S1 — Dépose le cube bleu sur le plateau bleu.** La vue du dessus affiche une simulation, même sans caméra connectée. Le contour foncé désigne le cube choisi. Il se déplace jusqu’au plateau en pointillés, puis la pince le libère. Le journal compare le plateau attendu au plateau observé et le bandeau confirme le dépôt.
+- **S3 — Tri multi-objets.** L’agent range trois cubes par couleur. Après un échec MoveIt sur le cube rouge, il réessaie avec une approche plus haute.
+
+Les commandes et les vérifications sont simulées, sans appel au robot. Les flux caméra sont indépendants de la démo et restent en arrière-plan pendant S1.
 
 ## Caméras
 
@@ -102,4 +111,4 @@ Quatre types d'événements :
 | `id`, `command_id` | Lient un résultat à sa commande. Sans `command_id`, le résultat va à la dernière commande en attente. |
 | `expected`, `observed` | Identifiant de la scène, nombre, texte ou petit objet `{ clé: valeur }`. |
 
-Rendu : une commande s'affiche en attente (point bleu), puis passe à ✓ quand son résultat arrive, ou à ✕ avec l'`error_message`. En tête du panneau, un compteur indique le nombre de commandes et d'échecs. La démo S3 (`MOCK.DEMO`) émet ces événements, y compris un échec MoveIt suivi d'une reprise.
+Rendu : une commande s'affiche en attente (point bleu), puis passe à ✓ quand son résultat arrive, ou à ✕ avec l'`error_message`. En tête du panneau, un compteur indique le nombre de commandes et d'échecs. Les deux démos (`MOCK.DEMO(ui, scenarioId)`) utilisent `AgentUI.logEvent`. S1 émet une décision, 10 commandes avec leurs résultats (retour au repos compris) et une vérification `object_on_platform`. S3 inclut un échec MoveIt suivi d'une reprise.

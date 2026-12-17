@@ -308,6 +308,38 @@ button, input, select { font: inherit; color: inherit; }
 .det-platform { border-style: dashed; }
 .det-platform span { top: auto; bottom: -20px; border-radius: 0 3px 3px 3px; }
 
+/* S1 : vue simulée indépendante du flux et du format de la caméra réelle. */
+.is-simulation .stage { aspect-ratio: 16 / 9; width: min(100cqw, 100cqh * 16 / 9); }
+.is-simulation .vision-tools,
+.is-simulation .camera-pip,
+.is-simulation .camera-main img,
+.is-simulation .camera-empty,
+.is-simulation figcaption { display: none; }
+.is-simulation .camera-overlay[hidden] { display: block; }
+#simulation-caption {
+  position: absolute;
+  top: 12px; left: 12px;
+  padding: 7px 12px;
+  background: #19362d;
+  border-radius: var(--radius-sm);
+  color: white;
+  font-size: 14px;
+}
+#simulation-caption:empty { display: none; }
+#simulation-caption::before { content: "Simulation · "; font-weight: 700; }
+.is-simulation .det { animation: none; }
+.is-simulation .det-platform { background: #bfdbfe; border: 3px dashed #2563eb; }
+.is-simulation .det-object { background: #2563eb; border-color: #1e40af; }
+.is-simulation .det.is-target { outline: 4px solid #163b30; outline-offset: 4px; }
+.is-simulation .det span {
+  left: 50%; transform: translateX(-50%);
+  background: #fff;
+  border-radius: 4px;
+  font: 14px/1.3 var(--font);
+}
+.is-simulation .det-object span { top: -34px; }
+.is-simulation .det-platform span { bottom: -27px; }
+
 /* Résultat de la mission, en bandeau par-dessus la caméra */
 .result {
   position: absolute;

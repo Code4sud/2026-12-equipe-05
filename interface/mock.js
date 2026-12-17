@@ -180,7 +180,7 @@ window.MOCK = (() => {
   }
 
   /* =========================================================================
-     Démo scénarisée (S3), uniquement pour voir vivre le layout.
+     Démos scénarisées S1 et S3.
      Chaque entrée : [délai en ms depuis le début, action à jouer].
      Le journal ne reçoit que des événements structurés (AgentUI.logEvent).
      ========================================================================= */
@@ -189,7 +189,15 @@ window.MOCK = (() => {
   const COMMAND_MS = 450;
   const BETWEEN_COMMANDS_MS = 250;
 
-  function DEMO(ui) {
+  function DEMO(ui, scenarioId = "S3") {
+    const simple = scenarioId === "S1";
+    const scenario = findById(SCENARIOS, simple ? "S1" : "S3");
+    const plan = simple ? { actions: [PLAN.actions[0]] } : PLAN;
+    const scene = simple ? {
+      objects: [findById(SCENE.objects, "cube_blue_1")],
+      platforms: [findById(SCENE.platforms, "platform_blue")],
+    } : SCENE;
+
     const steps = [];
     let clock = 0;
     let commandCount = 0;
@@ -202,18 +210,20 @@ window.MOCK = (() => {
 
     // Envoie une commande (et la posture affichée), puis son résultat.
     // error : error_message simulé ; absent = succès.
-    function send({ action, step, tool, args, joints, error }) {
+    function send({ action, step, tool, args, joints, error, onStart, onSuccess, duration = COMMAND_MS }) {
       const id = `cmd_${++commandCount}`;
       after(BETWEEN_COMMANDS_MS, () => {
         if (step) ui.setActiveAction(action, step);
         ui.setJoints(joints);
         ui.logEvent({ type: "command", id, action, step, tool, args });
+        if (onStart) onStart();
       });
-      after(COMMAND_MS, () => {
+      after(duration, () => {
         const result = error
           ? { success: false, error_message: error }
           : { success: true };
         ui.logEvent({ type: "command_result", command_id: id, ...result });
+        if (!error && onSuccess) onSuccess();
       });
     }
 
@@ -231,11 +241,13 @@ window.MOCK = (() => {
     // Un pick and place complet : 9 commandes, puis la vérification.
     // pans : orientation de la base vers l'objet puis vers le plateau.
     function pickAndPlace(action, pans, approachZ = APPROACH_Z) {
-      const { object_id: objectId, destination_id: destinationId } = PLAN.actions[action];
-      const object = findById(SCENE.objects, objectId);
+      const { object_id: objectId, destination_id: destinationId } = plan.actions[action];
+      const object = findById(scene.objects, objectId);
       const target = object.position;
-      const drop = findById(SCENE.platforms, destinationId).position;
+      const platform = findById(scene.platforms, destinationId);
+      const drop = platform.position;
       const [objectPan, dropPan] = pans;
+      const transferMs = simple ? 1800 : COMMAND_MS;
       const grasp = { action, tool: "move_gripper" };
       const move = { action, tool: "move_pose" };
 
@@ -248,18 +260,46 @@ window.MOCK = (() => {
       send({ ...grasp, step: "grasp_object", args: { gripper: GRIPPER_GRASP_DEG },
         joints: pose(objectPan, "low", GRIPPER_CLOSED, 0.2) });
       send({ ...move, step: "lift_object", args: above(target, approachZ),
-        joints: pose(objectPan, "high", GRIPPER_CLOSED) });
+        joints: pose(objectPan, "high", GRIPPER_CLOSED),
+        onStart: () => {
+          if (simple) ui.setSimulation("Je soulève le cube bleu.");
+        } });
       send({ ...move, step: "move_to_destination", args: above(drop, approachZ),
-        joints: pose(dropPan, "high", GRIPPER_CLOSED) });
+        joints: pose(dropPan, "high", GRIPPER_CLOSED),
+        duration: transferMs,
+        onStart: () => {
+          if (!simple) return;
+          ui.setSimulation("Je déplace le cube vers le plateau bleu.");
+          ui.moveHighlight(platform.pixel, transferMs);
+          ui.addMessage("agent", "Cube saisi. Je le transporte jusqu’au plateau bleu.", "progress");
+        } });
       send({ ...move, step: "lower_object", args: above(drop, PLACE_Z),
         joints: pose(dropPan, "low", GRIPPER_CLOSED) });
       send({ ...grasp, step: "release_object", args: { gripper: GRIPPER_OPEN_DEG },
-        joints: pose(dropPan, "low", GRIPPER_OPEN) });
+        joints: pose(dropPan, "low", GRIPPER_OPEN),
+        onSuccess: () => {
+          if (!simple) return;
+          const placed = { ...object, pixel: platform.pixel, position: above(drop, target.z) };
+          ui.setScene({ ...scene, objects: [placed] });
+          ui.highlight(null);
+          ui.setSimulation("Cube déposé sur le plateau bleu.");
+          ui.addMessage("agent", "J’ai ouvert la pince et déposé le cube.", "progress");
+        } });
       send({ ...move, step: "verify_result", args: above(drop, approachZ),
         joints: pose(dropPan, "high", GRIPPER_CLOSED) });
 
-      after(400, () => {
-        ui.completeAction(action);
+      if (simple) {
+        after(400, () => {
+          ui.completeAction(action);
+          ui.setPhase("verify");
+          ui.setSystem({ agent: "verifying" });
+          ui.setSimulation("Je vérifie la position du cube.");
+        });
+        send({ tool: "move_joints", args: HOME_JOINTS_DEG, joints: JOINTS });
+      }
+
+      after(simple ? 1200 : 400, () => {
+        if (!simple) ui.completeAction(action);
         ui.logEvent({
           type: "verification",
           action,
@@ -274,14 +314,14 @@ window.MOCK = (() => {
 
     after(0, () => {
       ui.reset();
-      ui.setMission("S3");
-      ui.setConnection("sandbox", "ok");
+      ui.setMission(scenario.id);
+      if (simple) ui.setSimulation("Observation de la scène");
       ui.setSystem({ agent: "idle", robot: "idle" });
       ui.setJoints(JOINTS);
     });
 
     after(400, () => {
-      ui.addMessage("user", SCENARIOS[2].prompt);
+      ui.addMessage("user", scenario.prompt);
     });
 
     // --- Compréhension -----------------------------------------------------
@@ -297,8 +337,10 @@ window.MOCK = (() => {
     });
 
     after(900, () => {
-      ui.setScene(SCENE);
-      ui.addMessage("agent", "J'ai identifié les cubes et les zones de dépôt.");
+      ui.setScene(scene);
+      ui.addMessage("agent", simple
+        ? "Je vois un cube bleu à gauche et un plateau bleu à droite."
+        : "J'ai identifié les cubes et les zones de dépôt.");
     });
 
     // --- Planification -----------------------------------------------------
@@ -307,19 +349,45 @@ window.MOCK = (() => {
     });
 
     after(800, () => {
-      ui.setPlan(PLAN);
-      ui.addMessage("agent", "Je prépare les manipulations.");
+      ui.setPlan(plan);
+      if (simple) {
+        ui.highlight("cube_blue_1");
+        ui.setSimulation("Cube bleu sélectionné");
+        decide(0, "cube_blue_1", "platform_blue", "instruction");
+      } else {
+        ui.addMessage("agent", "Je prépare les manipulations.");
+      }
     });
 
     // --- Exécution : cube bleu ---------------------------------------------
-    after(600, () => {
+    after(simple ? 1600 : 600, () => {
       ui.setPhase("execute");
       ui.setSystem({ agent: "executing", robot: "moving" });
+      if (simple) {
+        ui.setSimulation("Je saisis le cube bleu.");
+        return;
+      }
       ui.highlight("cube_blue_1");
       ui.addMessage("agent", "Déplacement du cube bleu en cours.", "progress");
       decide(0, "cube_blue_1", "platform_blue", "same_color");
     });
     pickAndPlace(0, [0.36, -0.31]);
+
+    if (simple) {
+      after(500, () => {
+        ui.setPhase("done");
+        ui.setSystem({ agent: "done", robot: "idle" });
+        ui.setSimulation("Position vérifiée ✓");
+        ui.setResult({
+          status: "success",
+          attempts: 1,
+          last_error: null,
+          explanation: "Le cube bleu est bien sur le plateau bleu.",
+        });
+        ui.addMessage("agent", "Vérification terminée. Le cube bleu est sur le plateau bleu.");
+      });
+      return steps;
+    }
 
     // --- Exécution : cube rouge, avec un échec puis une reprise ------------
     after(400, () => {

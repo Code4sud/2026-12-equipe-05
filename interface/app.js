@@ -113,6 +113,7 @@
     system: { agent: "idle", robot: "unknown", vision: "unknown", sandbox: "unknown" },
     phase: null,
     highlightedId: null,
+    simulated: false,
     pendingCommands: [], // commandes envoyées sans résultat : { id, item }
   };
 
@@ -218,6 +219,7 @@
 
   // Motifs d'une décision (champ `reason` d'un événement "plan").
   const REASON_FR = {
+    instruction: "destination indiquée dans la consigne",
     same_color: "plateau de la même couleur",
     retry_higher_approach: "nouvelle tentative, approche plus haute",
   };
@@ -385,14 +387,32 @@
      ========================================================================= */
 
   // Un cadre de détection positionné en % de l'image du dessus.
+  const simulationImage = { width: 1280, height: 720 };
+
+  function setSimulation(caption) {
+    state.simulated = Boolean(caption);
+    $(".panel-vision").classList.toggle("is-simulation", state.simulated);
+    $("#simulation-caption").textContent = caption || "";
+  }
+
+  function moveHighlight(pixel, duration) {
+    const box = $(".camera-overlay .is-target");
+    if (!box) return;
+    box.style.transition = `left ${duration}ms ease-in-out, top ${duration}ms ease-in-out`;
+    box.style.left = `${(pixel.u / simulationImage.width) * 100}%`;
+    box.style.top = `${(pixel.v / simulationImage.height) * 100}%`;
+  }
+
   function detectionBox(item, sizePercent, kind) {
     if (!item.pixel) return "";
 
-    const left = (item.pixel.u / topImage.width) * 100;
-    const top = (item.pixel.v / topImage.height) * 100;
+    const image = state.simulated ? simulationImage : topImage;
+    const left = (item.pixel.u / image.width) * 100;
+    const top = (item.pixel.v / image.height) * 100;
     const color = COLORS[item.color] || UNKNOWN_COLOR;
     const isPlatform = kind === "platform";
-    const label = isPlatform ? item.id.replace("platform_", "plateau ") : item.id;
+    let label = isPlatform ? item.id.replace("platform_", "plateau ") : item.id;
+    if (state.simulated) label = isPlatform ? describePlatform(item.id) : `cube ${COLOR_FR[item.color]}`;
 
     const classes = ["det", `det-${kind}`];
     if (item.id === state.highlightedId) classes.push("is-target");
@@ -514,7 +534,7 @@
       if (cam === "top" && sizeChanged) {
         topImage.width = width;
         topImage.height = height;
-        renderOverlay();
+        if (!state.simulated) renderOverlay();
       }
 
       if (onload) onload(nextFrame);
@@ -747,7 +767,7 @@
   // Affiche un MissionResult.
   function setResult(result) {
     const box = $("#mission-result");
-    const title = `${RESULT_TITLES[result.status]} · ${result.attempts} tentative(s)`;
+    const title = `${RESULT_TITLES[result.status]} · ${result.attempts} tentative${result.attempts > 1 ? "s" : ""}`;
 
     let html = `<strong>${title}</strong>${escapeHtml(result.explanation)}`;
     if (result.last_error) {
@@ -777,6 +797,7 @@
   }
 
   function reset() {
+    setSimulation(null);
     state.scene = null;
     state.plan = null;
     state.progress = [];
@@ -803,6 +824,8 @@
     setPhase,
     setScene,
     highlight,
+    setSimulation,
+    moveHighlight,
     setCamera,
     setPlan,
     setActiveAction,
@@ -831,6 +854,12 @@
 
   // Choisir un scénario pré-remplit la consigne correspondante.
   scenarioSelect.addEventListener("change", () => {
+    if (demoTimers.length) {
+      stopDemo();
+      reset();
+      setSystem({ robot: "idle" });
+      setJoints(MOCK.JOINTS);
+    }
     setMission(scenarioSelect.value);
     const scenario = findScenario(scenarioSelect.value);
     chatInput.value = scenario ? scenario.prompt : "";
@@ -863,11 +892,16 @@
 
   $("#demo-btn").addEventListener("click", () => {
     stopDemo();
-    demoTimers = MOCK.DEMO(ui).map(([delayMs, run]) => setTimeout(run, delayMs));
+    chatInput.value = "";
+    demoTimers = MOCK.DEMO(ui, scenarioSelect.value).map(([delayMs, run]) => setTimeout(run, delayMs));
   });
 
   $("#estop-btn").addEventListener("click", () => {
     stopDemo();
+    if (state.simulated) {
+      $(".camera-overlay .is-target")?.getAnimations().forEach((animation) => animation.pause());
+      setSimulation("Arrêt d’urgence");
+    }
     // TODO : appeler l'arrêt d'urgence du backend (robot.safety.emergency_stop)
     setSystem({ agent: "error", robot: "stopped" });
     addMessage("agent", "Arrêt d'urgence déclenché : toutes les commandes sont coupées.", "error");
@@ -879,5 +913,5 @@
 
   reset();
   setJoints(MOCK.JOINTS);
-  addMessage("system", "Interface prête. « Rejouer une démo » montre une mission S3 factice.");
+  addMessage("system", "Choisissez S1 ou S3, puis « Rejouer une démo ». Par défaut, la démo joue S3.");
 })();
