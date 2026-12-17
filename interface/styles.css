@@ -606,7 +606,6 @@ button, input, select { font: inherit; color: inherit; }
   .panel-vision { min-height: 420px; }
   .col-left { height: clamp(540px, 80vh, 720px); }
   .col-right { grid-column: 1 / -1; grid-template-columns: 1fr 1fr; grid-template-rows: 380px; }
-
 }
 @media (max-width: 800px) {
   .topbar-right { width: 100%; }

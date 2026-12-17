@@ -179,6 +179,7 @@ export function creerBackend(base, ui) {
     try {
       const reponse = await appeler("/ui/stop", { corps: {} });
       if (reponse?.stopped !== true) throw new Error("confirmation absente");
+      version += 1;
       ui.addMessage("system", "Arrêt confirmé par le backend.");
       return true;
     } catch (erreur) {

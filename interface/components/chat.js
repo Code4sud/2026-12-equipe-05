@@ -9,7 +9,7 @@ const boutonEnvoyer = $('#chat-form button[type="submit"]');
 const instructionPlaceholder = chatInput.placeholder;
 
 let clarification = null;
-let envoyerConsigne = (texte) => {
+let envoyerConsigne = () => {
   addMessage("system", "Backend agent non branché : consigne non envoyée.");
 };
 

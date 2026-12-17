@@ -76,7 +76,10 @@ $("#estop-btn").addEventListener("click", () => {
   resolveClarification();
   stopSimulation();
   setSystem({ agent: "error", robot: "stopped" });
-  addMessage("agent", "Arrêt d'urgence déclenché : toutes les commandes sont coupées.", "error");
+  const message = backend.base
+    ? "Arrêt d'urgence déclenché. Confirmation du backend en attente."
+    : "Arrêt d'urgence déclenché : toutes les commandes sont coupées.";
+  addMessage("agent", message, "error");
   if (backend.base) backend.arreter();
 });
 
