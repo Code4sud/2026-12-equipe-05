@@ -128,6 +128,7 @@ button, input, select { font: inherit; color: inherit; }
 }
 .icon-btn:hover { color: var(--text); }
 .icon-btn.recording { color: var(--err); border-color: var(--err); }
+.icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .icon-btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .icon-btn-primary:hover { color: var(--on-accent); filter: brightness(1.1); }
 

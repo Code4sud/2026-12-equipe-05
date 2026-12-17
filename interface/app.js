@@ -696,11 +696,6 @@
     addMessage("system", "Backend agent non branché : consigne non envoyée.");
   });
 
-  $("#mic-btn").addEventListener("click", (event) => {
-    // TODO : reconnaissance vocale (bonus) ; pour l'instant, état visuel seulement
-    event.currentTarget.classList.toggle("recording");
-  });
-
   $("#overlay-toggle").addEventListener("change", (event) => {
     $('.camera[data-cam="top"] .camera-overlay').hidden = !event.target.checked;
   });
