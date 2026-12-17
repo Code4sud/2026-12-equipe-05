@@ -4,7 +4,7 @@ import {
 } from "../utils.js";
 
 /* =========================================================================
-   Journal : décision, commande, résultat, vérification.
+   Journal : décision, commande, résultat, vérification, observation.
    Tout le texte affiché est construit ici à partir des champs de
    l'événement (identifiants, nombres, codes) : aucun texte libre venu
    de l'extérieur n'est inséré tel quel, et tout est échappé.
@@ -22,6 +22,13 @@ const REASON_FR = {
 const CHECK_FR = {
   object_on_platform: "objet sur le plateau",
   cubes_sorted: "cubes rangés",
+  mission_result: "résultat de la mission",
+};
+
+const OBSERVATION_FR = {
+  observe_scene: "Observation de la scène",
+  detect_objects: "Détection des objets",
+  unknown: "Appel d’un outil non répertorié",
 };
 
 // Compteurs du journal, affichés en tête du panneau.
@@ -134,14 +141,23 @@ function logVerification(event) {
     ? describeObject(event.object_id)
     : codeLabel(CHECK_FR, event.check || "contrôle");
   const verdict = event.ok ? "ok" : "ko";
-  const body = `${escapeHtml(subject)}
+  let body = escapeHtml(subject);
+  if (event.expected !== undefined || event.observed !== undefined) {
+    body += `
     <span class="log-compare">
       attendu <b>${escapeHtml(describeValue(event.expected))}</b>
       · observé <b>${escapeHtml(describeValue(event.observed))}</b>
-    </span>
-    <span class="log-result">${verdict}</span>`;
+    </span>`;
+  }
+  body += `<span class="log-result">${verdict}</span>`;
+  if (event.error_message) body += `<small>${escapeHtml(event.error_message)}</small>`;
 
   logEntry("verification", `Vérification${actionNumber(event)}`, body, event.ok ? "ok" : "error");
+}
+
+function logObservation(event) {
+  const label = Object.hasOwn(OBSERVATION_FR, event.tool) ? OBSERVATION_FR[event.tool] : OBSERVATION_FR.unknown;
+  logEntry("observation", "Outil", escapeHtml(label));
 }
 
 const EVENT_RENDERERS = {
@@ -149,6 +165,7 @@ const EVENT_RENDERERS = {
   command: logCommand,
   command_result: logCommandResult,
   verification: logVerification,
+  observation: logObservation,
 };
 
 // Point d'entrée du journal : un événement structuré (voir interface/README.md).

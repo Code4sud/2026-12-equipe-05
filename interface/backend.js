@@ -21,6 +21,36 @@ export function filtrerSysteme(systeme) {
     .map(([cle]) => [cle, systeme[cle]]));
 }
 
+// Les codes d'outil déterminent les événements. Aucun résultat brut ne devient une ligne.
+export function convertirToolLog({ index, name, arguments: args, result, error }) {
+  const id = `tool_${index}`;
+  switch (name) {
+    case "move_robot":
+    case "control_gripper":
+      return [
+        {
+          type: "command", id,
+          tool: name === "move_robot" ? "move_robot" : "move_gripper",
+          args: name === "move_robot" ? args ?? {} : { state: args?.state },
+        },
+        { type: "command_result", command_id: id, success: !error, error_message: error },
+      ];
+    case "verify_result":
+      return [{
+        type: "verification", check: "mission_result",
+        expected: result?.expected, observed: result?.observed,
+        ok: !error && result?.status === "success", error_message: error,
+      }];
+    case "ask_clarification":
+      return [];
+    case "observe_scene":
+    case "detect_objects":
+      return [{ type: "observation", tool: name }];
+    default:
+      return [{ type: "observation", tool: "unknown" }];
+  }
+}
+
 function empreinte(valeur) {
   return JSON.stringify(valeur, (_, element) => {
     if (!element || typeof element !== "object" || Array.isArray(element)) return element;
@@ -34,6 +64,7 @@ export function creerBackend(base, ui) {
   let lecture = null;
   let version = 0;
   let echecs = 0;
+  let index = 0;
   let mission = null;
   let questionAffichee = null;
   let demoAffichee = false;
@@ -91,17 +122,18 @@ export function creerBackend(base, ui) {
     const scenarioChange = mission && (
       mission.scenario !== nouvelleMission.scenario || mission.seed !== nouvelleMission.seed
     );
+    const relireJournal = etat.next < index || (scenarioChange && index > 0);
     const resultat = STATUTS_RESULTAT.includes(etat.result?.status) ? etat.result : null;
     const question = resultat?.status === "clarification_needed"
       && typeof resultat.clarification_question === "string" ? resultat.clarification_question : null;
     ui.setActiviteBackend(nouvelleMission.running === true, Boolean(question));
 
     // Une démo garde la main sur l'affichage jusqu'à une activité réelle.
-    if (demoAffichee && !debutMission && !scenarioChange && !nouvelleMission.running && !question) {
+    if (demoAffichee && !debutMission && !scenarioChange && !nouvelleMission.running && !question && !relireJournal) {
       mission = nouvelleMission;
       return;
     }
-    if (debutMission || scenarioChange || demoAffichee) reinitialiserMission();
+    if (debutMission || scenarioChange || demoAffichee || relireJournal) reinitialiserMission();
     mission = nouvelleMission;
 
     appliquerSiChange("scene", etat.scene, ui.setScene);
@@ -117,6 +149,22 @@ export function creerBackend(base, ui) {
 
     // Les composants peuvent aussi écrire les pastilles. Le backend a le dernier mot.
     ui.setSystem(filtrerSysteme(etat.system));
+
+    // La réponse à l'ancien index peut omettre le début du nouveau journal.
+    if (relireJournal) {
+      index = 0;
+      return;
+    }
+
+    const lignes = etat.journal
+      .filter((ligne) => Number.isSafeInteger(ligne?.index) && ligne.index >= index && ligne.index < etat.next)
+      .sort((a, b) => a.index - b.index);
+    for (const ligne of lignes) {
+      if (ligne.index < index) continue;
+      convertirToolLog(ligne).forEach(ui.logEvent);
+      index = ligne.index + 1;
+    }
+    index = etat.next;
   }
 
   async function lireEtat() {
@@ -124,7 +172,7 @@ export function creerBackend(base, ui) {
     lecture = new AbortController();
     const versionLue = version;
     try {
-      const etat = await appeler("/ui/state?since=0", { signal: lecture.signal });
+      const etat = await appeler(`/ui/state?since=${index}`, { signal: lecture.signal });
       if (versionLue !== version) return;
       appliquerEtat(etat);
       echecs = 0;
