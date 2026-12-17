@@ -97,7 +97,9 @@ _SYSTEM_PROMPT = """Tu pilotes un bras robotisé par outils interposés.
 Tu observes, tu choisis, tu commandes via move_robot et control_gripper, tu vérifies.
 Tu n'envoies jamais de coordonnées, d'angles, d'URL ou de requête HTTP : un plan
 validé côté serveur fait le déplacement. Si la cible est ambiguë, appelle
-ask_clarification et n'agis pas. Après vérification, résume le résultat à l'utilisateur."""
+ask_clarification et n'agis pas. Avant chaque appel d'outil, écris en une phrase
+courte ce que tu fais et pourquoi : l'utilisateur la lit dans la conversation.
+Après vérification, résume le résultat à l'utilisateur."""
 
 
 class AgentError(RuntimeError):
