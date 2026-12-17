@@ -375,15 +375,16 @@ def test_comprehension_precede_le_plan_et_les_mouvements():
 
 
 def test_oreus_et_gemini_invalides_basculent_sur_les_regles_locales():
-    oreus = ModeleTexte("Model provider request failed", '{"plan_id": "inventé"}')
-    gemini = ModeleTexte("quota dépassé", "{}")
+    # Réponse sans JSON : même demande renvoyée. JSON invalide : une correction, puis abandon.
+    oreus = ModeleTexte("Model provider request failed", '{"plan_id": "inventé"}', '{"plan_id": "encore"}')
+    gemini = ModeleTexte("quota dépassé", "{}", "{}")
     client, fabrique = _client(modeles_factory=lambda: [("oreus", oreus), ("gemini", gemini)])
     with client:
         etat = _attendre_fin(client, _lancer(client))
     assert etat["fournisseur"] == "local"
     assert etat["result"]["status"] == "success"
     appels = [ligne for ligne in etat["journal"] if ligne["name"] == "appel_llm"]
-    assert [ligne["arguments"]["fournisseur"] for ligne in appels] == ["oreus", "oreus", "gemini", "gemini"]
+    assert [ligne["arguments"]["fournisseur"] for ligne in appels] == ["oreus"] * 3 + ["gemini"] * 3
     assert all(ligne["error"] and ligne["arguments"]["duree_ms"] >= 0 for ligne in appels)
     assert any(appel[0] == "move_gripper" for appel in fabrique.clients[0].appels)
 

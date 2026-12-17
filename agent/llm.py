@@ -102,13 +102,15 @@ class FallbackModel:
     def complete_json(self, messages: list[dict], contrat: type[_Contrat]) -> tuple[_Contrat, str] | None:
         for fournisseur, modele in self.fournisseurs:
             dialogue = messages.copy()
-            for essai in (1, 2):
+            corrections = 0
+            for essai in (1, 2, 3):
                 if self.verifier_arret is not None:
                     self.verifier_arret()
                 debut = time.monotonic()
                 erreur = None
                 resultat = None
                 correction = None
+                sans_json = False
                 try:
                     texte = modele.complete(dialogue)
                 except OreusError as exc:
@@ -121,13 +123,23 @@ class FallbackModel:
                     )
                 else:
                     try:
-                        resultat = contrat.model_validate(extraire_json(texte))
-                    except (ValidationError, ValueError) as exc:
-                        erreur = "Réponse JSON invalide."
-                        correction = (
-                            str(exc.errors(include_input=False, include_url=False))
-                            if isinstance(exc, ValidationError) else str(exc)
-                        )
+                        objet = extraire_json(texte)
+                    except ValueError as exc:
+                        if "{" not in texte:
+                            # Pas le moindre JSON : Oreus renvoie parfois HTTP 200 avec
+                            # « Model provider request failed ». Panne passagère, pas une
+                            # erreur de format : on renvoie la même demande.
+                            erreur = f"Réponse sans JSON : {texte.strip()[:120] or 'vide'}"
+                            sans_json = True
+                        else:
+                            erreur = "Réponse JSON invalide."
+                            correction = str(exc)
+                    else:
+                        try:
+                            resultat = contrat.model_validate(objet)
+                        except ValidationError as exc:
+                            erreur = "Réponse JSON invalide."
+                            correction = str(exc.errors(include_input=False, include_url=False))
                 if self.journaliser is not None:
                     details = {
                         "fournisseur": fournisseur, "essai": essai,
@@ -138,8 +150,12 @@ class FallbackModel:
                     self.journaliser(details, erreur)
                 if resultat is not None:
                     return resultat, fournisseur
-                if correction is None:
+                if sans_json:
+                    continue  # même dialogue, nouvel essai
+                # Panne du service, ou JSON déjà corrigé une fois : fournisseur suivant.
+                if correction is None or corrections >= 1:
                     break
+                corrections += 1
                 dialogue = [
                     *messages, {"role": "assistant", "content": texte},
                     {"role": "user", "content": f"Corrige ce JSON et renvoie uniquement l'objet corrigé. Erreur : {correction}"},

@@ -104,3 +104,38 @@ def test_configuration_ordre_et_cle_absente(monkeypatch):
     assert gemini.model == "gemini-3.5-flash-lite"
     monkeypatch.setenv("LLM_PROVIDERS", "")
     assert modeles_configures() == []
+
+
+def test_reponse_sans_json_renvoie_la_meme_demande():
+    # Oreus répond parfois HTTP 200 « Model provider request failed » : panne passagère.
+    modele = Modele("Model provider request failed", QUESTION)
+    appels = []
+    chaine = FallbackModel([("oreus", modele)], lambda details, erreur: appels.append(erreur))
+    resultat, fournisseur = chaine.complete_json(MESSAGES, Comprehension)
+    assert fournisseur == "oreus" and resultat.question
+    assert modele.appels == [MESSAGES, MESSAGES]  # aucune demande de correction
+    assert appels[0].startswith("Réponse sans JSON")
+
+
+def test_panne_passagere_puis_correction_dans_les_trois_essais():
+    modele = Modele("Model provider request failed", '{"question": ""}', QUESTION)
+    resultat, _ = FallbackModel([("oreus", modele)]).complete_json(MESSAGES, Comprehension)
+    assert resultat.question
+    assert len(modele.appels) == 3
+    assert "Corrige ce JSON" in modele.appels[2][-1]["content"]
+
+
+def test_une_seule_correction_puis_fournisseur_suivant():
+    oreus = Modele('{"question": ""}', '{"question": ""}')
+    gemini = Modele(QUESTION)
+    _, fournisseur = FallbackModel([("oreus", oreus), ("gemini", gemini)]).complete_json(MESSAGES, Comprehension)
+    assert fournisseur == "gemini"
+    assert len(oreus.appels) == 2
+
+
+def test_trois_reponses_sans_json_passent_au_suivant():
+    oreus = Modele("échec", "échec", "échec")
+    gemini = Modele(QUESTION)
+    _, fournisseur = FallbackModel([("oreus", oreus), ("gemini", gemini)]).complete_json(MESSAGES, Comprehension)
+    assert fournisseur == "gemini"
+    assert len(oreus.appels) == 3
