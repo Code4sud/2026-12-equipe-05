@@ -30,7 +30,7 @@ from typing import Any, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent.memory import ConversationMemory
-from agent.models import Instruction, MissionResult, Plan, Scene
+from agent.models import Instruction, MissionResult, Plan, Scene, SceneObject
 from agent.nlp_parser import (
     InstructionParseError,
     LanguageModel,
@@ -41,11 +41,15 @@ from agent.perception import ResultVerifier, SceneObserver
 from agent.planner import (
     PlanningError,
     build_plan,
+    is_on,
+    next_action,
+    pending_moves,
+    plan_move,
     replan,
     to_controller_steps,
     validate_plan,
 )
-from config.settings import GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS
+from config.settings import GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS, SAME_OBJECT_RADIUS
 from robot.robot_api import SandboxClient, SandboxError
 from robot.robot_controller import clear_view, execute_plan
 from robot.safety import SafetyError, emergency_stop
@@ -234,6 +238,8 @@ class Agent:
         self.result: MissionResult | None = None
         self.attempts = 0
         self.last_error: str | None = None
+        # Déplacements d'un rangement, dans l'ordre : le compte-rendu de la mission.
+        self.moves: list[dict[str, Any]] = []
         # Plans construits sur la scène courante : une nouvelle photo les périme.
         self._plans: dict[str, Plan] = {}
         self._arm_in_view = False
@@ -462,6 +468,7 @@ class Agent:
         self.result = None
         self.last_error = None
         self.attempts = 0
+        self.moves = []
         try:
             instruction = self._read_consigne(phrase)
         except ObservationError as exc:
@@ -471,6 +478,9 @@ class Agent:
             self.call_tool("ask_clarification", {"question": instruction.clarification_needed})
             assert self.result is not None
             return self.result
+
+        if instruction.action == "sort_objects":
+            return self._run_sort(instruction)
 
         while True:
             self.attempts += 1
@@ -495,6 +505,112 @@ class Agent:
 
         return self._failure(self.last_error or "mission non menée à son terme")
 
+    def _run_sort(self, instruction: Instruction) -> MissionResult:
+        """Rangement (S3, S4) : un objet à la fois, nouvelle observation entre deux.
+
+        À chaque tour : objets encore mal placés, puis le plus dégagé d'entre eux
+        est déplacé. Un dépôt raté est retenté pour cet objet seul, au plus
+        ``max_attempts`` fois, puis l'objet est abandonné sans bloquer les autres.
+        Les identifiants dépendent de chaque photo : un objet est reconnu d'un
+        tour à l'autre par sa couleur, sa taille et sa position.
+        """
+        failed: list[tuple[SceneObject, int]] = []
+        unreachable: list[str] = []
+        budget = None
+        while True:
+            try:
+                scene = self._require_scene()
+                pending = pending_moves(instruction, scene)
+            except (ObservationError, PlanningError) as exc:
+                return self._sort_failure(str(exc))
+            if budget is None:
+                # Garde-fou : chaque objet a droit à max_attempts essais.
+                budget = max(1, len(pending)) * self.max_attempts
+            if not pending:
+                break
+            objects = {obj.id: obj for obj in scene.objects}
+            candidates = []
+            unreachable = []
+            for obj, tray in pending:
+                if _failures(failed, obj) >= self.max_attempts:
+                    continue
+                try:
+                    # Un objet caché ou hors de portée ne bloque pas les autres.
+                    candidates.append(plan_move(obj, tray, scene))
+                except (PlanningError, SafetyError) as exc:
+                    unreachable.append(f"{obj.id} ({exc})")
+            if not candidates or self.attempts >= budget:
+                break
+
+            action = next_action(Plan(actions=candidates), scene)
+            obj = objects[action.object_id]
+            before = _count_on(scene, obj, action.destination_id)
+            self.attempts += 1
+            self.plan = Plan(actions=[action])
+            self.plan_id = _plan_key(self.plan)
+            self._plans[self.plan_id] = self.plan
+            record = {
+                "step": self.attempts,
+                "object": obj.id,
+                "color": obj.color,
+                "size": obj.size,
+                "destination": action.destination_id,
+                "status": "ok",
+            }
+            self.moves.append(record)
+            try:
+                self.call_tool("move_robot")
+            except AgentError as exc:
+                self.last_error = str(exc)
+                record["status"] = f"échec : {exc}"
+            try:
+                self.call_tool("observe_scene")
+            except AgentError as exc:
+                return self._sort_failure(str(exc))
+            if record["status"] == "ok" and _count_on(self.scene, obj, action.destination_id) <= before:
+                record["status"] = "échec : objet non vu sur le plateau après le dépôt"
+                self.last_error = f"{obj.id} non vu sur {action.destination_id}"
+            if record["status"] != "ok":
+                failed = _add_failure(failed, obj)
+
+        try:
+            self.call_tool("verify_result")
+        except AgentError as exc:
+            return self._sort_failure(str(exc))
+        assert self.result is not None
+        report = self._moves_report()
+        if self.result.success:
+            self.result = self.result.model_copy(
+                update={"attempts": self.attempts, "explanation": f"{self.result.explanation} {report}"}
+            )
+            return self.result
+        abandoned = [obj.id for obj, count in failed if count >= self.max_attempts]
+        reason = self.result.last_error or self.result.explanation
+        if abandoned:
+            reason = f"{reason} Abandonné(s) après {self.max_attempts} essais : {', '.join(abandoned)}."
+        if unreachable:
+            reason = f"{reason} Non planifiable(s) : {'; '.join(unreachable)}."
+        return self._sort_failure(reason)
+
+    def _moves_report(self) -> str:
+        if not self.moves:
+            if self.result is not None and self.result.success:
+                return "Aucun déplacement : la scène était déjà rangée."
+            return "Aucun déplacement effectué."
+        lines = [
+            f"{m['step']}. {m['object']} → {m['destination']}"
+            + ("" if m["status"] == "ok" else f" ({m['status']})")
+            for m in self.moves
+        ]
+        return "Déplacements : " + " ; ".join(lines) + "."
+
+    def _sort_failure(self, reason: str) -> MissionResult:
+        result = self._failure(reason)
+        self.result = result.model_copy(
+            update={"explanation": f"{result.explanation} {self._moves_report()}"}
+        )
+        return self.result
+
     def _failure(self, reason: str) -> MissionResult:
         self.last_error = reason
         self.result = MissionResult(
@@ -516,6 +632,7 @@ class Agent:
         self.result = None
         self.last_error = None
         self.attempts = 0
+        self.moves = []
         try:
             instruction = self._read_consigne(phrase)
         except ObservationError as exc:
@@ -653,6 +770,41 @@ def _scene_summary(scene: Scene) -> dict[str, Any]:
             for tray in scene.platforms
         ],
     }
+
+
+def _same_object(a: SceneObject, b: SceneObject) -> bool:
+    """Même objet d'une photo à l'autre : type, couleur, taille, et presque même place."""
+    if (a.type, a.color, a.size) != (b.type, b.color, b.size):
+        return False
+    if a.position is None or b.position is None:
+        return a.id == b.id
+    return (
+        (a.position.x - b.position.x) ** 2 + (a.position.y - b.position.y) ** 2
+    ) ** 0.5 <= SAME_OBJECT_RADIUS
+
+
+def _failures(failed: list[tuple[SceneObject, int]], obj: SceneObject) -> int:
+    return next((count for seen, count in failed if _same_object(seen, obj)), 0)
+
+
+def _add_failure(failed: list[tuple[SceneObject, int]], obj: SceneObject) -> list[tuple[SceneObject, int]]:
+    count = _failures(failed, obj)
+    kept = [(seen, n) for seen, n in failed if not _same_object(seen, obj)]
+    return kept + [(obj, count + 1)]
+
+
+def _count_on(scene: Scene | None, like: SceneObject, tray_id: str | None) -> int:
+    """Objets du même type, de la même couleur et de la même taille posés sur ce plateau."""
+    if scene is None or tray_id is None:
+        return 0
+    tray = next((t for t in scene.platforms if t.id == tray_id), None)
+    if tray is None:
+        return 0
+    return sum(
+        1
+        for obj in scene.objects
+        if (obj.type, obj.color, obj.size) == (like.type, like.color, like.size) and is_on(obj, tray)
+    )
 
 
 def _plan_key(plan: Plan) -> str:

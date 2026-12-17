@@ -160,6 +160,47 @@ def build_plan(instruction: Instruction, scene: Scene) -> Plan:
     return plan
 
 
+def sort_assignments(instruction: Instruction, scene: Scene) -> list[tuple[SceneObject, Platform]]:
+    """Plateau attendu pour chaque objet visé par les règles de tri, exceptions comprises."""
+    if instruction.action != "sort_objects":
+        raise PlanningError("seule une consigne de tri a des affectations")
+    return [(move.obj, move.tray) for move in _sort_moves(instruction.rules, instruction.exceptions, scene)]
+
+
+def pending_moves(instruction: Instruction, scene: Scene) -> list[tuple[SceneObject, Platform]]:
+    """Objets du tri qui ne sont pas encore sur leur plateau. Vide : scène rangée."""
+    return [(obj, tray) for obj, tray in sort_assignments(instruction, scene) if not _is_on(obj, tray)]
+
+
+def plan_move(obj: SceneObject, tray: Platform, scene: Scene) -> PlanAction:
+    """Action pour un seul objet vers un plateau, validée et convertible pour le contrôleur.
+
+    Lève PlanningError ou SafetyError si l'objet est caché ou hors de portée :
+    l'appelant peut alors passer à l'objet suivant.
+    """
+    plan = _plan_from_moves([_Move(obj, tray)], scene, skip_placed=False)
+    validate_plan(plan, scene)
+    to_controller_steps(plan, scene)  # point piloté trop près de la base : SafetyError
+    return plan.actions[0]
+
+
+def clearance(obj: SceneObject, scene: Scene) -> float:
+    """Distance horizontale au plus proche autre objet (mètres), infinie s'il est seul."""
+    others = [other for other in scene.objects if other.id != obj.id and other.position is not None]
+    if obj.position is None or not others:
+        return math.inf
+    return min(_distance(obj, other) for other in others)
+
+
+def next_action(plan: Plan, scene: Scene) -> PlanAction:
+    """Action à exécuter en premier : l'objet le plus dégagé, pour limiter les collisions.
+
+    À dégagement égal, l'ordre du plan (exceptions d'abord) départage.
+    """
+    objects = {obj.id: obj for obj in scene.objects}
+    return max(plan.actions, key=lambda action: clearance(objects[action.object_id], scene))
+
+
 def validate_plan(plan: Plan, scene: Scene) -> Plan:
     """Refuse un plan qui vise un objet absent ou une cible hors volume."""
     object_ids = {obj.id for obj in scene.objects}
@@ -439,6 +480,11 @@ def _distance(a: SceneObject, b: SceneObject) -> float:
     ax, ay = _xy(a)
     bx, by = _xy(b)
     return math.hypot(ax - bx, ay - by)
+
+
+def is_on(obj: SceneObject, tray: Platform) -> bool:
+    """Objet posé sur ce plateau (vision si elle l'a vu, sinon distance)."""
+    return _is_on(obj, tray)
 
 
 def _is_on(obj: SceneObject, tray: Platform) -> bool:

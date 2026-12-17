@@ -44,6 +44,20 @@ Un champ inconnu est refusé : un JSON du LLM qui invente des coordonnées écho
 
 Gauche et droite suivent le repère ROS : +y est à gauche du robot. Si la caméra ou le jury lisent la scène dans l'autre sens, `LEFT_IS_POSITIVE_Y=0` inverse ce sens.
 
+## Rangements (S3, S4)
+
+Une consigne de tri (`sort_objects`) passe par une boucle dédiée de l'agent (`Agent._run_sort`) :
+
+1. observer, puis lister les cubes pas encore sur le plateau de leur règle (`pending_moves`) ;
+2. déplacer **un seul** cube : le plus dégagé (`next_action`), pour limiter les collisions ;
+3. réobserver : si le cube n'est pas vu sur son plateau, il est retenté seul, au plus `MAX_ATTEMPTS` fois, puis abandonné sans bloquer les autres ;
+4. un cube caché ou hors de portée est signalé et sauté ;
+5. à la fin, `verify_sort` vérifie tout le rangement sur une nouvelle image, et le compte-rendu liste les déplacements.
+
+S4 classe par taille, jamais par la couleur du cube. Lancement : `python scripts/run_level2.py S3 --seed 1`.
+
+Sur l'image S4 enregistrée, un petit cube est à 8 cm de la base : une fois le point piloté reculé de `TIP_OFFSET_M`, il sort du volume de travail. Il est signalé « non planifiable », les cinq autres sont rangés.
+
 ## Agent : qui décide quoi
 
 `agent/agent.py` tient une règle unique : **Oreus orchestre, le Python valide et commande.** Le modèle choisit parmi six outils (`observe_scene`, `detect_objects`, `move_robot`, `control_gripper`, `verify_result`, `ask_clarification`) et rien d'autre. Il ne reçoit jamais l'URL de la sandbox, ne compose aucune requête HTTP et ne fournit aucune coordonnée : seul le Python appelle `SandboxClient`. `move_robot` n'accepte qu'un plan déjà passé par `validate_plan` puis converti par `to_controller_steps` ; `control_gripper` n'accepte qu'un état `open` ou `closed`, jamais un angle. Un outil inconnu ou un argument interdit est refusé et journalisé, sans atteindre la sandbox.
