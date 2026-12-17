@@ -1,3 +1,4 @@
 pydantic>=2.7
 pytest>=8
 requests>=2.31
+mcp>=2.3,<3
