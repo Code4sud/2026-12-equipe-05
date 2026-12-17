@@ -1,0 +1,484 @@
+import pytest
+
+from agent.models import (
+    DestinationSelector,
+    Instruction,
+    ObjectSelector,
+    PICK_AND_PLACE_STEPS,
+    Plan,
+    PlanAction,
+    Point,
+    Scene,
+    SpatialRelation,
+    Waypoint,
+)
+from agent.planner import (
+    PlanningError,
+    build_plan,
+    replan,
+    select_object,
+    select_platform,
+    to_controller_steps,
+    validate_plan,
+)
+from config.settings import GRASP_Z_LARGE, GRASP_Z_SMALL, MAX_ATTEMPTS, PLACE_Z, TRAY_HALF_SIZE
+from robot.robot_controller import execute_plan
+
+
+def cube(id, color, size="small", x=0.2, y=0.0):
+    return {
+        "id": id,
+        "type": "cube",
+        "color": color,
+        "size": size,
+        "position": {"x": x, "y": y, "z": 0.0},
+    }
+
+
+def tray(id, color, x=0.25, y=0.0):
+    return {"id": id, "color": color, "position": {"x": x, "y": y}}
+
+
+S1 = Scene.model_validate(
+    {
+        "objects": [
+            cube("c_red", "red", y=0.10),
+            cube("c_blue", "blue", y=0.0),
+            cube("c_yellow", "yellow", y=-0.10),
+        ],
+        "platforms": [tray("t_blue", "blue", x=0.30, y=0.15)],
+    }
+)
+
+S2 = Scene.model_validate(
+    {
+        "objects": [
+            cube("y_large", "yellow", "large", x=0.15, y=0.05),
+            cube("y_small", "yellow", "small", x=0.15, y=-0.05),
+            cube("b_large", "blue", "large", x=0.15, y=0.12),
+        ],
+        "platforms": [
+            tray("t_red", "red", x=0.28, y=0.15),
+            tray("t_blue", "blue", x=0.28, y=0.0),
+            tray("t_yellow", "yellow", x=0.28, y=-0.15),
+        ],
+    }
+)
+
+
+def instruction(**fields):
+    return Instruction.model_validate(fields)
+
+
+# --- sélection -------------------------------------------------------------------
+
+
+def test_color_and_size_pick_the_large_yellow():
+    [obj] = select_object(ObjectSelector(color="yellow", size="large"), S2)
+    assert obj.id == "y_large"
+
+
+def test_rightmost_tray_is_the_smallest_y():
+    assert select_platform(DestinationSelector(relative_position="right"), S2).id == "t_yellow"
+    assert select_platform(DestinationSelector(relative_position="left"), S2).id == "t_red"
+
+
+def test_same_color_tray_follows_the_object():
+    [obj] = select_object(ObjectSelector(color="blue", size="large"), S2)
+    assert select_platform(DestinationSelector(same_color_as_object=True), S2, obj).id == "t_blue"
+
+
+def test_two_matches_for_one_object_is_ambiguous():
+    with pytest.raises(PlanningError, match="ambigu"):
+        select_object(ObjectSelector(color="yellow"), S2)
+
+
+def test_missing_object_is_refused():
+    with pytest.raises(PlanningError, match="aucun objet"):
+        select_object(ObjectSelector(color="red", size="large"), S1)
+
+
+def test_s5_closest_blue_to_the_yellow():
+    scene = Scene.model_validate(
+        {
+            "objects": [
+                cube("b_far", "blue", x=0.10, y=0.20),
+                cube("b_near", "blue", x=0.22, y=-0.02),
+                cube("b_mid", "blue", x=0.30, y=0.10),
+                cube("yellow", "yellow", x=0.20, y=0.0),
+                cube("red", "red", x=0.21, y=0.01),
+            ]
+        }
+    )
+    selector = ObjectSelector(
+        color="blue",
+        spatial=SpatialRelation(relation="closest_to", reference=ObjectSelector(color="yellow")),
+    )
+    [obj] = select_object(selector, scene)
+    assert obj.id == "b_near"
+
+
+def test_s6_third_blue_left_of_last_yellow_ignores_detection_order():
+    scene = Scene.model_validate(
+        {
+            "objects": [
+                cube("b4", "blue", y=0.15),
+                cube("y_last", "yellow", y=-0.10),
+                cube("b1", "blue", y=-0.05),
+                cube("y_first", "yellow", y=0.20),
+                cube("b3", "blue", y=0.10),
+                cube("b2", "blue", y=0.0),
+            ]
+        }
+    )
+    selector = ObjectSelector(
+        color="blue",
+        spatial=SpatialRelation(
+            relation="left_of",
+            rank=3,
+            reference=ObjectSelector(color="yellow", spatial=SpatialRelation(relation="last")),
+        ),
+    )
+    [obj] = select_object(selector, scene)
+    assert obj.id == "b3"
+
+
+def test_rank_beyond_available_objects_is_refused():
+    scene = Scene.model_validate(
+        {"objects": [cube("b1", "blue", y=0.05), cube("y", "yellow", y=0.0)]}
+    )
+    selector = ObjectSelector(
+        color="blue",
+        spatial=SpatialRelation(relation="left_of", rank=2, reference=ObjectSelector(color="yellow")),
+    )
+    with pytest.raises(PlanningError, match="rang 2"):
+        select_object(selector, scene)
+
+
+def test_spatial_without_calibration_is_refused():
+    scene = Scene.model_validate(
+        {"objects": [{"id": "b", "type": "cube", "color": "blue"}]}
+    )
+    selector = ObjectSelector(color="blue", spatial=SpatialRelation(relation="rightmost"))
+    with pytest.raises(PlanningError, match="calibration"):
+        select_object(selector, scene)
+
+
+# --- plans ----------------------------------------------------------------------
+
+
+def test_s1_plan_has_the_full_pick_and_place():
+    plan = build_plan(
+        instruction(
+            action="move_object",
+            object={"color": "blue"},
+            destination={"color": "blue"},
+        ),
+        S1,
+    )
+    [action] = plan.actions
+    assert action.object_id == "c_blue"
+    assert action.destination_id == "t_blue"
+    assert tuple(action.steps) == PICK_AND_PLACE_STEPS
+    grasp = next(w for w in action.waypoints if w.label == "saisie")
+    drop = next(w for w in action.waypoints if w.label == "dépôt")
+    assert (grasp.position.x, grasp.position.y, grasp.position.z) == (0.2, 0.0, GRASP_Z_SMALL)
+    assert (drop.position.x, drop.position.y, drop.position.z) == (0.30, 0.15, PLACE_Z)
+
+
+def test_s2_large_cube_uses_the_large_grasp_height():
+    plan = build_plan(
+        instruction(
+            action="move_object",
+            object={"color": "yellow", "size": "large"},
+            destination={"relative_position": "right"},
+        ),
+        S2,
+    )
+    [action] = plan.actions
+    assert (action.object_id, action.destination_id) == ("y_large", "t_yellow")
+    grasp = next(w for w in action.waypoints if w.label == "saisie")
+    assert grasp.position.z == GRASP_Z_LARGE
+
+
+def test_s3_sort_skips_a_cube_already_on_its_tray():
+    scene = Scene.model_validate(
+        {
+            "objects": [
+                cube("r1", "red", x=0.15, y=0.10),
+                cube("b_done", "blue", x=0.28, y=0.0),
+                cube("b2", "blue", x=0.15, y=-0.10),
+            ],
+            "platforms": [
+                tray("t_red", "red", x=0.28, y=0.15),
+                tray("t_blue", "blue", x=0.28, y=0.0),
+            ],
+        }
+    )
+    plan = build_plan(
+        instruction(
+            action="sort_objects",
+            rules=[{"object": {"quantity": "all"}, "destination": {"same_color_as_object": True}}],
+        ),
+        scene,
+    )
+    assert [(a.object_id, a.destination_id) for a in plan.actions] == [
+        ("r1", "t_red"),
+        ("b2", "t_blue"),
+    ]
+
+
+def test_s4_sorts_by_size_not_by_cube_color():
+    scene = Scene.model_validate(
+        {
+            "objects": [
+                cube("l_yellow", "yellow", "large", x=0.15, y=0.10),
+                cube("s_red", "red", "small", x=0.15, y=0.0),
+                cube("l_blue", "blue", "large", x=0.15, y=-0.10),
+            ],
+            "platforms": [
+                tray("t_red", "red", x=0.28, y=0.10),
+                tray("t_blue", "blue", x=0.28, y=-0.10),
+            ],
+        }
+    )
+    plan = build_plan(
+        instruction(
+            action="sort_objects",
+            rules=[
+                {"object": {"size": "large", "quantity": "all"}, "destination": {"color": "red"}},
+                {"object": {"size": "small", "quantity": "all"}, "destination": {"color": "blue"}},
+            ],
+        ),
+        scene,
+    )
+    assert {(a.object_id, a.destination_id) for a in plan.actions} == {
+        ("l_yellow", "t_red"),
+        ("l_blue", "t_red"),
+        ("s_red", "t_blue"),
+    }
+
+
+def test_s7_exception_is_removed_from_the_general_rule():
+    scene = Scene.model_validate(
+        {
+            "objects": [
+                cube("b_left", "blue", x=0.15, y=0.10),
+                cube("b_right", "blue", x=0.15, y=-0.12),
+                cube("r_small", "red", x=0.15, y=0.0),
+                cube("r_large", "red", "large", x=0.12, y=0.05),
+            ],
+            "platforms": [
+                tray("t_red", "red", x=0.28, y=0.15),
+                tray("t_blue", "blue", x=0.28, y=0.0),
+                tray("t_yellow", "yellow", x=0.28, y=-0.15),
+            ],
+        }
+    )
+    plan = build_plan(
+        instruction(
+            action="sort_objects",
+            rules=[
+                {
+                    "object": {"size": "small", "quantity": "all"},
+                    "destination": {"same_color_as_object": True},
+                }
+            ],
+            exceptions=[
+                {
+                    "object": {"color": "blue", "size": "small", "spatial": {"relation": "rightmost"}},
+                    "destination": {"color": "yellow"},
+                }
+            ],
+        ),
+        scene,
+    )
+    moves = {a.object_id: a.destination_id for a in plan.actions}
+    assert moves == {"b_right": "t_yellow", "b_left": "t_blue", "r_small": "t_red"}
+
+
+def test_s5_pick_only_has_no_destination():
+    scene = Scene.model_validate(
+        {"objects": [cube("b", "blue", y=0.05), cube("y", "yellow", y=0.0)]}
+    )
+    plan = build_plan(
+        instruction(
+            action="pick_object",
+            object={
+                "color": "blue",
+                "spatial": {"relation": "closest_to", "reference": {"color": "yellow"}},
+            },
+        ),
+        scene,
+    )
+    [action] = plan.actions
+    assert action.destination_id is None
+    assert "move_to_destination" not in action.steps
+    assert to_controller_steps(plan, scene) == [
+        {"type": "pick", "x": 0.2, "y": 0.05, "z": GRASP_Z_SMALL, "size": "small"}
+    ]
+
+
+def test_clarification_blocks_the_plan():
+    with pytest.raises(PlanningError, match="précision"):
+        build_plan(
+            instruction(action="move_object", clarification_needed="Lequel des deux ?"),
+            S1,
+        )
+
+
+def test_missing_tray_produces_no_plan():
+    with pytest.raises(PlanningError, match="aucun plateau red"):
+        build_plan(
+            instruction(
+                action="move_object",
+                object={"color": "red"},
+                destination={"color": "red"},
+            ),
+            S1,
+        )
+
+
+def test_tidy_scene_needs_no_action():
+    scene = Scene.model_validate(
+        {
+            "objects": [cube("b", "blue", x=0.28, y=0.0)],
+            "platforms": [tray("t_blue", "blue", x=0.28, y=0.0)],
+        }
+    )
+    with pytest.raises(PlanningError, match="déjà rangée"):
+        build_plan(
+            instruction(
+                action="sort_objects",
+                rules=[{"object": {"quantity": "all"}, "destination": {"same_color_as_object": True}}],
+            ),
+            scene,
+        )
+
+
+# --- validation, contrôleur et replanification -------------------------------------
+
+
+def test_out_of_workspace_target_is_refused():
+    scene = Scene.model_validate(
+        {
+            "objects": [cube("far", "blue", x=0.45, y=0.0)],
+            "platforms": [tray("t_blue", "blue")],
+        }
+    )
+    with pytest.raises(PlanningError, match="hors volume"):
+        build_plan(
+            instruction(action="move_object", object={"color": "blue"}, destination={"color": "blue"}),
+            scene,
+        )
+
+
+def test_plan_on_unknown_object_is_refused():
+    plan = Plan(
+        actions=[
+            PlanAction(
+                object_id="ghost",
+                steps=["approach_object"],
+                waypoints=[Waypoint(label="saisie", position=Point(x=0.2, y=0.0, z=0.03))],
+            )
+        ]
+    )
+    with pytest.raises(PlanningError, match="ghost"):
+        validate_plan(plan, S1)
+
+
+def test_controller_steps_follow_the_plan():
+    plan = build_plan(
+        instruction(action="move_object", object={"color": "blue"}, destination={"color": "blue"}),
+        S1,
+    )
+    assert to_controller_steps(plan, S1) == [
+        {"type": "pick", "x": 0.2, "y": 0.0, "z": GRASP_Z_SMALL, "size": "small"},
+        {"type": "place", "x": 0.30, "y": 0.15, "z": PLACE_Z},
+    ]
+
+
+class RecordingApi:
+    """Enregistre les cibles envoyées, sans réseau."""
+
+    def __init__(self):
+        self.poses = []
+
+    def move_pose(self, x, y, z):
+        self.poses.append((x, y, z))
+
+    def move_gripper(self, gripper):
+        pass
+
+
+def test_controller_moves_through_the_plan_waypoints():
+    plan = build_plan(
+        instruction(action="move_object", object={"color": "blue"}, destination={"color": "blue"}),
+        S1,
+    )
+    api = RecordingApi()
+    execute_plan(api, to_controller_steps(plan, S1))
+    expected = [(w.position.x, w.position.y, w.position.z) for w in plan.actions[0].waypoints]
+    assert [c for pose in api.poses for c in pose] == pytest.approx([c for pose in expected for c in pose])
+
+
+TWO_BLUES = Scene.model_validate(
+    {
+        "objects": [
+            cube("b1", "blue", y=0.10),
+            cube("b2", "blue", y=-0.10),
+        ],
+        "platforms": [tray("t_blue", "blue", x=0.30, y=0.0)],
+    }
+)
+
+
+def _drops(plan):
+    return [
+        next((w.position.x, w.position.y) for w in action.waypoints if w.label == "dépôt")
+        for action in plan.actions
+    ]
+
+
+def test_cubes_on_the_same_tray_get_distinct_drop_points():
+    plan = build_plan(
+        instruction(action="sort_objects", rules=[{"object": {"quantity": "all"}, "destination": {"same_color_as_object": True}}]),
+        TWO_BLUES,
+    )
+    first, second = _drops(plan)
+    assert first != second
+    for x, y in (first, second):
+        assert abs(x - 0.30) <= TRAY_HALF_SIZE and abs(y) <= TRAY_HALF_SIZE
+
+
+def test_drop_avoids_a_cube_already_on_the_tray():
+    scene = Scene.model_validate(
+        {
+            "objects": [cube("on_tray", "red", x=0.30, y=0.0), cube("b1", "blue", y=0.10)],
+            "platforms": [tray("t_blue", "blue", x=0.30, y=0.0)],
+        }
+    )
+    plan = build_plan(
+        instruction(action="move_object", object={"color": "blue"}, destination={"color": "blue"}),
+        scene,
+    )
+    [(x, y)] = _drops(plan)
+    assert (x, y) != (0.30, 0.0)
+
+
+def test_tray_side_without_calibration_is_refused():
+    scene = Scene.model_validate(
+        {
+            "objects": [cube("b1", "blue")],
+            "platforms": [tray("t_left", "red", y=0.15), {"id": "t_unknown", "color": "blue"}],
+        }
+    )
+    with pytest.raises(PlanningError, match="calibration"):
+        select_platform(DestinationSelector(relative_position="right"), scene)
+
+
+def test_replan_stops_after_max_attempts():
+    goal = instruction(action="move_object", object={"color": "blue"}, destination={"color": "blue"})
+    assert replan(goal, S1, attempt=MAX_ATTEMPTS - 1).actions
+    with pytest.raises(PlanningError, match="abandon"):
+        replan(goal, S1, attempt=MAX_ATTEMPTS)
