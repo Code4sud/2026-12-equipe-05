@@ -1,5 +1,5 @@
 import { $, currentTime, escapeHtml, scrollToBottom } from "../utils.js";
-import { robotOccupe, setClarificationEnCours } from "../demo.js";
+import { robotOccupe, setClarificationEnCours } from "../scenarios.js";
 import { previewChoice } from "./scene.js";
 import { setResult, resetResult } from "./result.js";
 import { setSystem } from "./system.js";

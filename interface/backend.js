@@ -109,7 +109,6 @@ export function creerBackend(base, ui) {
   let missionAttendue = null;
   let questionAffichee = null;
   let indexQuestion = null;
-  let demoAffichee = false;
   let empreintes = {};
 
   async function appeler(route, { corps, signal, timeoutMs = TIMEOUT_MS } = {}) {
@@ -227,7 +226,6 @@ export function creerBackend(base, ui) {
   }
 
   function reinitialiserMission() {
-    demoAffichee = false;
     questionAffichee = null;
     indexQuestion = null;
     empreintes = {};
@@ -263,12 +261,7 @@ export function creerBackend(base, ui) {
     mission = nouvelleMission;
     ui.setJournalMission?.(base, nouvelleMission.id);
 
-    // Une démo garde la main sur l'affichage jusqu'à une activité réelle.
-    if (demoAffichee && !debutMission && !scenarioChange && !nouvelleMission.running && !question && !relireJournal) {
-      actualiserActivite();
-      return;
-    }
-    if (debutMission || scenarioChange || demoAffichee || relireJournal) reinitialiserMission();
+    if (debutMission || scenarioChange || relireJournal) reinitialiserMission();
     if (!ancienneMission && scenarioValide(nouvelleMission.scenario)) {
       ui.initialiserScenario(nouvelleMission.scenario);
     }
@@ -377,6 +370,5 @@ export function creerBackend(base, ui) {
 
   return {
     base, start, stop, envoyerConsigne, envoyerReponse, chargerScenario, arreter,
-    afficherDemo() { demoAffichee = true; },
   };
 }
