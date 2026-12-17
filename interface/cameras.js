@@ -5,13 +5,18 @@
    L'API renvoie une image PNG fixe par requête : on la redemande en boucle,
    une requête à la fois par caméra, au plus toutes les INTERVAL_MS.
 
-   Profondeur (/image/top/depth) non affichée : PNG 16 bits en mm, illisible
-   tel quel, et l'API n'envoie pas d'en-tête CORS, donc pas de lecture des
-   octets depuis la page. Il faudra passer par le backend (proxy). */
+   Profondeur (/image/top/depth) : PNG 16 bits en mm, sans en-tête CORS côté
+   sandbox. On passe par le relais local interface/depth_proxy.py
+   (?depth_proxy=http://127.0.0.1:8790 ou window.DEPTH_PROXY_URL), puis
+   png16.js décode les millimètres pour AgentUI.setDepth. */
+
+import { decodeDepthPng } from "./png16.js";
 
 (() => {
   const params = new URLSearchParams(location.search);
-  const BASE = (params.get("sandbox") || window.SANDBOX_API_URL || "").trim().replace(/\/$/, "");
+  const cleanUrl = (value) => (value || "").trim().replace(/\/$/, "");
+  const BASE = cleanUrl(params.get("sandbox") || window.SANDBOX_API_URL);
+  const DEPTH_BASE = cleanUrl(params.get("depth_proxy") || window.DEPTH_PROXY_URL);
   const INTERVAL_MS = Number(params.get("cam_ms")) || 500;
   const FAILS_BEFORE_ERROR = 3;
 
@@ -28,10 +33,35 @@
 
   let frameCount = 0;
 
-  const feeds = [
-    { cam: "top", route: ROUTES.top_rgb, timer: null, failures: 0 },
-    { cam: "gripper", route: ROUTES.gripper_rgb, timer: null, failures: 0 },
-  ];
+  // Image classique : la balise <img> suffit, pas besoin de CORS.
+  function loadImage(feed, url) {
+    return new Promise((resolve, reject) => {
+      ui.setCamera(feed.cam, url, { onload: resolve, onerror: reject });
+    });
+  }
+
+  // Profondeur : octets du PNG lus via le relais, puis décodés en millimètres.
+  async function loadDepth(feed, url, isCurrent) {
+    const response = await fetch(url, { cache: "no-store" });
+    if (!response.ok) throw new Error(`relais profondeur : HTTP ${response.status}`);
+    const frame = await decodeDepthPng(await response.arrayBuffer());
+    if (isCurrent()) ui.setDepth(frame);
+  }
+
+  const feeds = [];
+  if (BASE) {
+    feeds.push(
+      { cam: "top", base: BASE, route: ROUTES.top_rgb, load: loadImage },
+      { cam: "gripper", base: BASE, route: ROUTES.gripper_rgb, load: loadImage },
+    );
+  }
+  if (DEPTH_BASE) {
+    feeds.push({ cam: "depth", base: DEPTH_BASE, route: ROUTES.top_depth, load: loadDepth });
+  } else {
+    document.querySelector('[data-cam="depth"] .camera-empty').textContent = "Relais profondeur non configuré";
+  }
+  // run : numéro de boucle. Une image arrivée après stop/start est ignorée.
+  feeds.forEach((feed) => Object.assign(feed, { timer: null, failures: 0, run: 0 }));
 
   function setStatus(feed, status) {
     const figure = document.querySelector(`[data-cam="${feed.cam}"]`);
@@ -79,53 +109,53 @@
   });
 
   // Demande une image, puis programme la suivante.
-  function requestFrame(feed) {
+  async function requestFrame(feed, run) {
     clearTimeout(feed.timer);
-    if (!live) return;
+    const isCurrent = () => live && feed.run === run;
+    if (!isCurrent()) return;
 
     const startedAt = performance.now();
-    const url = `${BASE}${feed.route}?t=${Date.now()}`; // ?t= évite le cache
+    const url = `${feed.base}${feed.route}?t=${Date.now()}`; // ?t= évite le cache
 
-    function scheduleNext(delayMs) {
-      feed.timer = setTimeout(() => requestFrame(feed), delayMs);
+    let ok = true;
+    try {
+      await feed.load(feed, url, isCurrent);
+    } catch (error) {
+      ok = false;
+      if (!feed.failures && error) console.warn(`Caméra ${feed.cam} :`, error.message || error);
     }
+    if (!isCurrent()) return;
 
-    ui.setCamera(feed.cam, url, {
-      onload: () => {
-        if (!live) return;
-        frameCount += 1;
-        markConnection(feed, true);
-        const elapsed = performance.now() - startedAt;
-        scheduleNext(Math.max(0, INTERVAL_MS - elapsed));
-      },
-      onerror: () => {
-        if (!live) return;
-        markConnection(feed, false);
-        scheduleNext(INTERVAL_MS * 4); // on espace les essais si ça échoue
-      },
-    });
+    if (ok) frameCount += 1;
+    markConnection(feed, ok);
+    const delayMs = ok
+      ? Math.max(0, INTERVAL_MS - (performance.now() - startedAt))
+      : INTERVAL_MS * 4; // on espace les essais si ça échoue
+    feed.timer = setTimeout(() => requestFrame(feed, run), delayMs);
   }
 
   function start() {
-    if (!BASE) return;
+    if (!feeds.length) return;
     live = true;
     feeds.forEach((feed) => {
+      feed.run += 1;
       setStatus(feed, "waiting");
-      requestFrame(feed);
+      requestFrame(feed, feed.run);
     });
   }
 
   function stop() {
     live = false;
     feeds.forEach((feed) => {
+      feed.run += 1;
       clearTimeout(feed.timer);
       setStatus(feed, "paused");
     });
   }
 
-  window.AgentCameras = { BASE, ROUTES, start, stop };
+  window.AgentCameras = { BASE, DEPTH_BASE, ROUTES, start, stop };
   const liveToggle = document.getElementById("live-toggle");
-  if (!BASE) {
+  if (!feeds.length) {
     liveToggle.checked = false;
     liveToggle.disabled = true;
     fpsLabel.textContent = "Sandbox non configurée";

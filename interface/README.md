@@ -29,7 +29,7 @@ Les commandes et les vérifications sont simulées, sans appel au robot. Les flu
 
 ## Caméras
 
-`cameras.js` affiche en direct la caméra du dessus et celle de la pince, à partir des routes de `robot/robot_api.py`. Il faut être sur le Tailscale de l'équipe.
+`cameras.js` affiche en direct la caméra du dessus, celle de la pince et la profondeur, à partir des routes de `robot/robot_api.py`. Il faut être sur le Tailscale de l'équipe.
 
 - Adresse de la sandbox : copier `interface/config.example.js` en `interface/config.local.js` (ignoré par git) et y renseigner `window.SANDBOX_API_URL`. Sans ce fichier, la case « Direct » est désactivée et « Sandbox non configurée » s'affiche.
 - Autre sandbox, ou sans fichier local (GitHub Pages) : `?sandbox=http://hote:port`, prioritaire sur le fichier.
@@ -37,7 +37,20 @@ Les commandes et les vérifications sont simulées, sans appel au robot. Les flu
 - La pastille « Sandbox » de la barre du haut suit la réussite des images.
 - Sur GitHub Pages (HTTPS), le navigateur bloque les images de la sandbox, qui est en HTTP. Sur le poste de démo, dans Chrome : cadenas → Paramètres du site → Contenu non sécurisé → Autoriser, puis recharger. En local (`http://127.0.0.1`), rien à faire.
 - Cliquer sur une vignette pour la passer en vue principale. Le bouton plein écran agrandit tout le panneau. Chaque pastille indique l’état de sa vue (gris en attente, vert connecté, orange en pause, rouge déconnecté).
-- La vue de profondeur attend le branchement du backend. L’absence d’en-tête CORS empêche de lire directement le PNG 16 bits de `/image/top/depth`. Une fois le PNG décodé, appeler `AgentUI.setDepth({ width, height, data })` avec un `Uint16Array` en millimètres, ligne par ligne. Le zéro indique une mesure absente. La légende suit les distances minimale et maximale de chaque image. Survoler la carte pour lire la distance, ou appeler `AgentUI.setDepth(null)` pour revenir à l’attente.
+
+### Profondeur
+
+La sandbox n'envoie pas d'en-tête CORS : la page peut afficher ses images, mais pas lire les octets du PNG 16 bits de `/image/top/depth`, et le navigateur le réduirait à 8 bits de toute façon. Un relais local ajoute les en-têtes, puis `png16.js` décode les millimètres dans la page.
+
+```bash
+python3 interface/depth_proxy.py   # depuis la racine du dépôt, bibliothèque standard seulement
+```
+
+- Le relais lit l'adresse de la sandbox dans `config.local.js` (ou `--sandbox http://hote:port`, ou `$SANDBOX_API_URL`). Il écoute sur `http://127.0.0.1:8790` (`--port` pour changer) et ne relaie que `/image/top/depth`.
+- Côté page : `window.DEPTH_PROXY_URL` dans `config.local.js`, ou `?depth_proxy=http://127.0.0.1:8790`, prioritaire. Sans adresse, la vue affiche « Relais profondeur non configuré ». Relais arrêté : la pastille de la vue passe au rouge, les autres caméras continuent.
+- Depuis GitHub Pages, Chrome peut demander une fois l'autorisation d'accéder au réseau local : accepter.
+- La légende suit les distances minimale et maximale de chaque image ; le zéro indique une mesure absente. Survoler la carte pour lire la distance.
+- Sans relais, un autre code peut toujours fournir l'image avec `AgentUI.setDepth({ width, height, data })` (`Uint16Array` en millimètres, ligne par ligne), ou `AgentUI.setDepth(null)` pour revenir à l'attente.
 
 ## Dictée
 
