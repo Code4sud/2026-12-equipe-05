@@ -198,7 +198,6 @@ button, input, select { font: inherit; color: inherit; }
 .msg-user .msg-time { color: rgba(255,255,255,.7); }
 .msg-agent .msg-avatar { background: var(--accent-soft); color: var(--accent); }
 .msg-agent .msg-bubble { border-bottom-left-radius: 4px; }
-.msg-agent.msg-progress .msg-bubble { border-left: 3px solid var(--accent); }
 .msg-agent.msg-question .msg-bubble { border-left: 3px solid var(--warn); background: var(--warn-soft); }
 .msg-agent.msg-error .msg-bubble { border-left: 3px solid var(--err); background: var(--err-soft); }
 .msg-system { align-self: center; max-width: 100%; font-size: 12px; color: var(--text-3); }
@@ -397,7 +396,10 @@ button, input, select { font: inherit; color: inherit; }
 }
 .result[hidden] { display: none; }
 .result strong { display: block; margin-bottom: 3px; font-size: 18px; }
-.result[data-status="success"] { border-left-color: var(--ok); }
+.result[data-status="success"] {
+  border-left: none;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.06);
+}
 .result[data-status="success"] strong { color: var(--ok); }
 .result[data-status="failure"] { border-left-color: var(--err); }
 .result[data-status="failure"] strong { color: var(--err); }
