@@ -13,6 +13,14 @@ export function lireBaseAgent(recherche, adresseLocale) {
   return typeof adresse === "string" ? adresse.trim().replace(/\/+$/, "") : "";
 }
 
+export function scenarioValide(id) {
+  return typeof id === "string" && id.length === 2 && /^S[1-9]$/.test(id);
+}
+
+export function seedValide(seed) {
+  return Number.isSafeInteger(seed) && seed >= 0;
+}
+
 const STATUTS_RESULTAT = ["success", "failure", "clarification_needed"];
 
 export function filtrerSysteme(systeme) {
@@ -141,6 +149,32 @@ export function creerBackend(base, ui) {
     });
   }
 
+  async function chargerScenario(id, seed) {
+    if (!scenarioValide(id) || (seed !== undefined && !seedValide(seed))) {
+      ui.addMessage("system", "Choisissez un scénario et une seed entière positive ou nulle.", "error");
+      return null;
+    }
+
+    const resultat = await envoyer(`/ui/scenario/${id}`, seed === undefined ? {} : { seed }, "Scénario non chargé", {
+      409: "une mission ou une demande de précision est en cours.",
+    });
+    if (!resultat) return null;
+    if (resultat.scenario !== id || !seedValide(resultat.seed)) {
+      ui.addMessage("system", "Scénario non chargé : réponse du backend invalide.", "error");
+      return null;
+    }
+
+    // Ignorer toute lecture lancée avant la confirmation du chargement.
+    version += 1;
+    index = 0;
+    mission = { id: null, scenario: id, seed: resultat.seed };
+    missionAttendue = null;
+    reinitialiserMission();
+    actualiserActivite();
+    ui.addMessage("system", `Scénario ${id} chargé (seed ${resultat.seed}).`);
+    return resultat;
+  }
+
   async function arreter() {
     try {
       const reponse = await appeler("/ui/stop", { corps: {} });
@@ -173,6 +207,7 @@ export function creerBackend(base, ui) {
       throw new Error("état du backend invalide");
     }
 
+    const ancienneMission = mission;
     const nouvelleMission = etat.mission;
     const debutMission = nouvelleMission.id != null && nouvelleMission.id !== mission?.id;
     const scenarioChange = mission && (
@@ -191,6 +226,9 @@ export function creerBackend(base, ui) {
       return;
     }
     if (debutMission || scenarioChange || demoAffichee || relireJournal) reinitialiserMission();
+    if (!ancienneMission && scenarioValide(nouvelleMission.scenario)) {
+      ui.initialiserScenario(nouvelleMission.scenario);
+    }
 
     appliquerSiChange("scene", etat.scene, ui.setScene);
     appliquerSiChange("plan", etat.plan, ui.setPlan);
@@ -263,7 +301,7 @@ export function creerBackend(base, ui) {
   }
 
   return {
-    base, start, stop, envoyerConsigne, envoyerReponse, arreter,
+    base, start, stop, envoyerConsigne, envoyerReponse, chargerScenario, arreter,
     afficherDemo() { demoAffichee = true; },
   };
 }

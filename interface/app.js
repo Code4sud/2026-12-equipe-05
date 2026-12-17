@@ -1,7 +1,7 @@
 import { setDepth } from "./components/depth.js";
 import { $ } from "./utils.js";
 import { creerBackend, lireBaseAgent } from "./backend.js";
-import { initDemo, setMission, stopDemo, setActiviteBackend } from "./demo.js";
+import { initDemo, initialiserScenario, setMission, stopDemo, setActiviteBackend } from "./demo.js";
 import {
   addMessage, awaitClarification, resolveClarification, resetChat, setInstructionHandler,
 } from "./components/chat.js";
@@ -61,6 +61,7 @@ const ui = {
   setJoints,
   setResult,
   setMission,
+  initialiserScenario,
   setActiviteBackend,
   reset,
   resetMission,
