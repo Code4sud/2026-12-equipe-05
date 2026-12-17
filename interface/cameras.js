@@ -103,5 +103,14 @@
   });
 
   window.AgentCameras = { BASE, ROUTES, start, stop };
-  start();
+
+  // Une image en cours de chargement retarde l'événement load de la page.
+  // Lancé trop tôt, le flux en a toujours une en vol : load ne se déclenche
+  // jamais et l'onglet tourne en chargement sans fin. On attend donc load.
+  function startWhenLoaded() {
+    if (document.getElementById("live-toggle").checked) start();
+  }
+
+  if (document.readyState === "complete") startWhenLoaded();
+  else window.addEventListener("load", startWhenLoaded, { once: true });
 })();
