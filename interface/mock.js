@@ -180,7 +180,7 @@ window.MOCK = (() => {
   }
 
   /* =========================================================================
-     Démos scénarisées S1 et S3.
+     Démos scénarisées S1, S3 et S9.
      Chaque entrée : [délai en ms depuis le début, action à jouer].
      Le journal ne reçoit que des événements structurés (AgentUI.logEvent).
      ========================================================================= */
@@ -189,24 +189,104 @@ window.MOCK = (() => {
   const COMMAND_MS = 450;
   const BETWEEN_COMMANDS_MS = 250;
 
-  function DEMO(ui, scenarioId = "S3") {
-    const simple = scenarioId === "S1";
-    const scenario = findById(SCENARIOS, simple ? "S1" : "S3");
-    const plan = simple ? { actions: [PLAN.actions[0]] } : PLAN;
-    const scene = simple ? {
-      objects: [findById(SCENE.objects, "cube_blue_1")],
-      platforms: [findById(SCENE.platforms, "platform_blue")],
-    } : SCENE;
-
+  // Programme chaque étape après la précédente, en cumulant les délais.
+  function timeline() {
     const steps = [];
     let clock = 0;
-    let commandCount = 0;
-
-    // Programme `run` `delayMs` après l'étape précédente.
     function after(delayMs, run) {
       clock += delayMs;
       steps.push([clock, run]);
     }
+    return { steps, after };
+  }
+
+  function askWhichCube(ui, scene, playDemo) {
+    const options = [
+      { label: "Le cube de gauche", object_id: scene.objects[0].id },
+      { label: "Le cube de droite", object_id: scene.objects[1].id },
+    ];
+
+    function choose(answer) {
+      const left = /\b(gauche|premier|1)\b/i.test(answer);
+      const right = /\b(droite|deuxième|deuxieme|second|2)\b/i.test(answer);
+      if (left === right) {
+        ui.awaitClarification("Précisez un seul cube : « gauche » ou « droite » ?", choose, options);
+        return;
+      }
+
+      const side = right ? "droite" : "gauche";
+      ui.setSimulation(`Cube de ${side} choisi`);
+      ui.addMessage("agent", `Je prends le cube de ${side}.`);
+      playDemo(execution(ui, scene, scene.objects[right ? 1 : 0]));
+    }
+
+    ui.awaitClarification("Quel cube bleu dois-je déposer sur le plateau ?", choose, options);
+  }
+
+  function DEMO(ui, scenarioId = "S3", playDemo) {
+    const simple = scenarioId === "S1" || scenarioId === "S9";
+    const scenario = findById(SCENARIOS, simple ? scenarioId : "S3");
+    const scene = simple ? {
+      objects: [findById(SCENE.objects, "cube_blue_1")],
+      platforms: [findById(SCENE.platforms, "platform_blue")],
+    } : SCENE;
+    if (scenario.id === "S9") {
+      // Espacer les deux cubes et le plateau pour lire les étiquettes.
+      scene.objects[0] = { ...scene.objects[0], pixel: { u: 230, v: 280 } };
+      scene.objects.push({ ...findById(SCENE.objects, "cube_blue_2"), pixel: { u: 600, v: 280 } });
+      scene.platforms[0] = { ...scene.platforms[0], pixel: { u: 980, v: 185 } };
+    }
+
+    const intro = timeline();
+    const { steps, after } = intro;
+
+    after(0, () => {
+      ui.reset();
+      ui.setMission(scenario.id);
+      if (simple) ui.setSimulation("Observation de la scène");
+      ui.setSystem({ agent: "idle", robot: "idle" });
+      ui.setJoints(JOINTS);
+    });
+
+    after(400, () => {
+      ui.addMessage("user", scenario.prompt);
+    });
+
+    // --- Compréhension -----------------------------------------------------
+    after(400, () => {
+      ui.setPhase("understand");
+      ui.setSystem({ agent: "thinking" });
+    });
+
+    // --- Perception --------------------------------------------------------
+    after(1200, () => {
+      ui.setPhase("perceive");
+      ui.setSystem({ vision: "busy" });
+    });
+
+    after(900, () => {
+      ui.setScene(scene);
+      if (scenario.id === "S9") {
+        ui.setSimulation("Deux cubes bleus détectés");
+        askWhichCube(ui, scene, playDemo);
+        return;
+      }
+      ui.addMessage("agent", simple
+        ? "Je vois un cube bleu à gauche et un plateau bleu à droite."
+        : "J'ai identifié les cubes et les zones de dépôt.");
+    });
+
+    // En S9, seule la réponse programme la suite.
+    if (scenario.id === "S9") return steps;
+    return execution(ui, scene, simple ? scene.objects[0] : null, intro);
+  }
+
+  function execution(ui, scene, selectedObject, { steps, after } = timeline()) {
+    const simple = Boolean(selectedObject);
+    const plan = simple
+      ? { actions: [{ ...PLAN.actions[0], object_id: selectedObject.id }] }
+      : PLAN;
+    let commandCount = 0;
 
     // Envoie une commande (et la posture affichée), puis son résultat.
     // error : error_message simulé ; absent = succès.
@@ -280,7 +360,8 @@ window.MOCK = (() => {
         onSuccess: () => {
           if (!simple) return;
           const placed = { ...object, pixel: platform.pixel, position: above(drop, target.z) };
-          ui.setScene({ ...scene, objects: [placed] });
+          const objects = scene.objects.map((item) => item.id === objectId ? placed : item);
+          ui.setScene({ ...scene, objects });
           ui.highlight(null);
           ui.setSimulation("Cube déposé sur le plateau bleu.");
           ui.addMessage("agent", "J’ai ouvert la pince et déposé le cube.", "progress");
@@ -312,37 +393,6 @@ window.MOCK = (() => {
       });
     }
 
-    after(0, () => {
-      ui.reset();
-      ui.setMission(scenario.id);
-      if (simple) ui.setSimulation("Observation de la scène");
-      ui.setSystem({ agent: "idle", robot: "idle" });
-      ui.setJoints(JOINTS);
-    });
-
-    after(400, () => {
-      ui.addMessage("user", scenario.prompt);
-    });
-
-    // --- Compréhension -----------------------------------------------------
-    after(400, () => {
-      ui.setPhase("understand");
-      ui.setSystem({ agent: "thinking" });
-    });
-
-    // --- Perception --------------------------------------------------------
-    after(1200, () => {
-      ui.setPhase("perceive");
-      ui.setSystem({ vision: "busy" });
-    });
-
-    after(900, () => {
-      ui.setScene(scene);
-      ui.addMessage("agent", simple
-        ? "Je vois un cube bleu à gauche et un plateau bleu à droite."
-        : "J'ai identifié les cubes et les zones de dépôt.");
-    });
-
     // --- Planification -----------------------------------------------------
     after(900, () => {
       ui.setPhase("plan");
@@ -351,9 +401,10 @@ window.MOCK = (() => {
     after(800, () => {
       ui.setPlan(plan);
       if (simple) {
-        ui.highlight("cube_blue_1");
+        ui.highlight(selectedObject.id);
         ui.setSimulation("Cube bleu sélectionné");
-        decide(0, "cube_blue_1", "platform_blue", "instruction");
+        const reason = scene.objects.length > 1 ? "clarification" : "instruction";
+        decide(0, selectedObject.id, "platform_blue", reason);
       } else {
         ui.addMessage("agent", "Je prépare les manipulations.");
       }
@@ -371,7 +422,7 @@ window.MOCK = (() => {
       ui.addMessage("agent", "Déplacement du cube bleu en cours.", "progress");
       decide(0, "cube_blue_1", "platform_blue", "same_color");
     });
-    pickAndPlace(0, [0.36, -0.31]);
+    pickAndPlace(0, [selectedObject?.id === "cube_blue_2" ? 0.08 : 0.36, -0.31]);
 
     if (simple) {
       after(500, () => {

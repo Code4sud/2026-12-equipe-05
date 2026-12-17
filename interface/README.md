@@ -10,12 +10,13 @@ Puis ouvrir http://127.0.0.1:8765.
 
 ## Rejouer une démo
 
-Choisir **S1** ou **S3** dans le menu, puis cliquer sur **Rejouer une démo**. La démo utilise la consigne du scénario. Pour « Mission libre » et les scénarios sans démo, le menu bascule sur S3. Changer de scénario interrompt la lecture et efface le journal précédent.
+Choisir **S1**, **S3** ou **S9** dans le menu, puis cliquer sur **Rejouer une démo**. La démo utilise la consigne du scénario. Pour « Mission libre » et les scénarios sans démo, le menu bascule sur S3. Changer de scénario interrompt la lecture et efface le journal précédent.
 
 - **S1 — Dépose le cube bleu sur le plateau bleu.** La vue du dessus affiche une simulation, même sans caméra connectée. Le contour foncé désigne le cube choisi. Il se déplace jusqu’au plateau en pointillés, puis la pince le libère. Le journal compare le plateau attendu au plateau observé et le bandeau confirme le dépôt.
 - **S3 — Tri multi-objets.** L’agent range trois cubes par couleur. Après un échec MoveIt sur le cube rouge, il réessaie avec une approche plus haute.
+- **S9 — Ambiguïté.** L’agent demande quel cube bleu déposer. Le menu et la démo sont grisés, le robot reste immobile et le journal reste vide. Survoler un choix pour repérer le cube dans la simulation. Cliquer sur une option pour la cocher en vert et remplir le champ, puis cliquer sur **Envoyer** ou appuyer sur **Entrée** dans le champ pour confirmer. Modifier le texte ou dicter une réponse décoche le choix. On peut aussi répondre directement dans le champ sans sélectionner de choix. La démo reconnaît aussi « premier » ou « 1 » pour la gauche et « deuxième », « second » ou « 2 » pour la droite. Si elle ne reconnaît aucun choix ou reconnaît les deux, elle redemande une précision sans lancer de commande. L’arrêt d’urgence annule la reprise, même si une réponse arrive ensuite.
 
-Les commandes et les vérifications sont simulées, sans appel au robot. Les flux caméra sont indépendants de la démo et restent en arrière-plan pendant S1.
+Les commandes et les vérifications sont simulées, sans appel au robot. Les flux caméra sont indépendants de la démo et restent en arrière-plan pendant S1 et S9.
 
 ## Caméras
 
@@ -71,6 +72,23 @@ AgentUI.setCamera("top", url)                     // déjà alimenté par camera
 
 Les `TODO` dans `app.js` marquent les points à brancher : envoi de la consigne, arrêt d'urgence.
 
+### Demande de précision
+
+```js
+AgentUI.awaitClarification("Quel cube dois-je déplacer ?", (reponse) => {
+  // Transmettre la réponse au backend quand il sera disponible.
+}, [
+  { label: "Le cube de gauche", object_id: "cube_blue_1" },
+  { label: "Le cube de droite", object_id: "cube_blue_2" },
+])
+```
+
+`awaitClarification(question, onAnswer, options)` interrompt les étapes simulées programmées, affiche la question dans la conversation et le bandeau (`clarification_needed`), passe l’agent en `waiting_user` et place le curseur dans le champ de réponse. Le menu et la démo restent bloqués. L’arrêt d’urgence reste accessible.
+
+Le tableau `options` est facultatif. Sans choix, la saisie reste libre. Chaque choix fournit un `label` à insérer dans le champ et, éventuellement, un `object_id` à surligner au survol ou au focus clavier. Les choix apparaissent au-dessus du champ de saisie, tandis que la question reste dans la conversation. La sélection seule ne déclenche aucun rappel. Les choix disparaissent à la résolution de la question.
+
+L’envoi d’une réponse non vide appelle automatiquement `AgentUI.resolveClarification()`, puis le rappel facultatif `onAnswer` une seule fois avec le texte sans espaces de début ni de fin. Un appel direct à `resolveClarification()` retire le bandeau et débloque les commandes sans lancer le rappel. Le backend devra lui aussi suspendre l’exécution jusqu’à la réponse. Le journal reste un affichage des événements reçus.
+
 ## Journal structuré
 
 Le panneau « Journal » montre, pour chaque action, la décision, chaque commande envoyée au robot avec son résultat, puis la vérification. Il ne reçoit que des événements structurés via `AgentUI.logEvent(event)`. L'interface construit elle-même le texte affiché à partir des champs (identifiants de la scène, nombres, codes), et tout est échappé : aucun texte libre venu de l'extérieur n'est affiché tel quel, et aucun LLM ne réécrit l'historique (exigence de l'issue #15).
@@ -111,4 +129,4 @@ Quatre types d'événements :
 | `id`, `command_id` | Lient un résultat à sa commande. Sans `command_id`, le résultat va à la dernière commande en attente. |
 | `expected`, `observed` | Identifiant de la scène, nombre, texte ou petit objet `{ clé: valeur }`. |
 
-Rendu : une commande s'affiche en attente (point bleu), puis passe à ✓ quand son résultat arrive, ou à ✕ avec l'`error_message`. En tête du panneau, un compteur indique le nombre de commandes et d'échecs. Les deux démos (`MOCK.DEMO(ui, scenarioId)`) utilisent `AgentUI.logEvent`. S1 émet une décision, 10 commandes avec leurs résultats (retour au repos compris) et une vérification `object_on_platform`. S3 inclut un échec MoveIt suivi d'une reprise.
+Rendu : une commande s'affiche en attente (point bleu), puis passe à ✓ quand son résultat arrive, ou à ✕ avec l'`error_message`. En tête du panneau, un compteur indique le nombre de commandes et d'échecs. Les trois démos (`MOCK.DEMO(ui, scenarioId, playDemo)`) utilisent `AgentUI.logEvent`. S1 émet une décision, 10 commandes avec leurs résultats (retour au repos compris) et une vérification `object_on_platform`. S3 inclut un échec MoveIt suivi d'une reprise. En S9, le rappel `playDemo` programme la même séquence que S1 pour le cube choisi après la réponse (décision `clarification`).

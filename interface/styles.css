@@ -114,7 +114,7 @@ button, input, select { font: inherit; color: inherit; }
   font-size: 13px;
 }
 .btn-ghost { background: var(--surface-2); border-color: var(--border); }
-.btn-ghost:hover { background: var(--surface-3); }
+.btn-ghost:enabled:hover { background: var(--surface-3); }
 .btn-danger { background: var(--err); color: #fff; }
 .btn-danger:hover { filter: brightness(1.1); }
 .icon-btn {
@@ -128,7 +128,7 @@ button, input, select { font: inherit; color: inherit; }
 }
 .icon-btn:hover { color: var(--text); }
 .icon-btn.recording { color: var(--err); border-color: var(--err); }
-.icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.btn:disabled, .scenario select:disabled, .icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .icon-btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 .icon-btn-primary:hover { color: var(--on-accent); filter: brightness(1.1); }
 
@@ -202,6 +202,47 @@ button, input, select { font: inherit; color: inherit; }
 .msg-agent.msg-question .msg-bubble { border-left: 3px solid var(--warn); background: var(--warn-soft); }
 .msg-agent.msg-error .msg-bubble { border-left: 3px solid var(--err); background: var(--err-soft); }
 .msg-system { align-self: center; max-width: 100%; font-size: 12px; color: var(--text-3); }
+
+.msg-question .msg-bubble { min-width: 0; overflow-wrap: anywhere; }
+.answer-choices {
+  display: grid;
+  gap: 6px;
+  max-height: 35%;
+  overflow-y: auto;
+  padding: 12px 12px 0;
+  border-top: 1px solid var(--border);
+}
+.answer-choices + .chat-input { border-top: 0; }
+.answer-choices button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px;
+  text-align: left;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+  font-weight: 500;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  cursor: pointer;
+}
+.answer-choices button::before {
+  content: attr(data-number);
+  flex: 0 0 20px;
+  text-align: center;
+  background: var(--surface-2);
+  border-radius: 4px;
+  font-weight: 600;
+}
+.answer-choices button:hover { border-color: var(--accent); }
+.answer-choices button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.answer-choices button[aria-pressed="true"] { background: #e4f6ed; border-color: var(--accent); }
+.answer-choices button[aria-pressed="true"]::before {
+  content: "✓";
+  background: var(--accent);
+  color: var(--on-accent);
+}
 
 .chat-input {
   display: flex;
@@ -305,10 +346,11 @@ button, input, select { font: inherit; color: inherit; }
 }
 .det span b { color: #0f1115; font-weight: 600; }
 .det.is-target { border-width: 3px; animation: target 1.4s ease-in-out infinite; }
+.det-object.is-preview { outline: 3px solid var(--accent); outline-offset: 4px; }
 .det-platform { border-style: dashed; }
 .det-platform span { top: auto; bottom: -20px; border-radius: 0 3px 3px 3px; }
 
-/* S1 : vue simulée indépendante du flux et du format de la caméra réelle. */
+/* S1 et S9 : vue simulée indépendante du flux et du format de la caméra réelle. */
 .is-simulation .stage { aspect-ratio: 16 / 9; width: min(100cqw, 100cqh * 16 / 9); }
 .is-simulation .vision-tools,
 .is-simulation .camera-pip,

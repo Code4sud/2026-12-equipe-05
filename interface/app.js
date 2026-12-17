@@ -114,6 +114,7 @@
     phase: null,
     highlightedId: null,
     simulated: false,
+    clarification: null, // { onAnswer, choices } tant que les commandes sont bloquées
     pendingCommands: [], // commandes envoyées sans résultat : { id, item }
   };
 
@@ -204,6 +205,81 @@
     scrollToBottom(log);
   }
 
+  function previewChoice(objectId) {
+    document.querySelectorAll(".det-object").forEach((box) => {
+      box.classList.toggle("is-preview", Boolean(objectId) && box.dataset.objectId === objectId);
+    });
+  }
+
+  function clearChoice() {
+    state.clarification?.choices?.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
+  }
+
+  // Les choix préparent la réponse. Seul le formulaire peut l'envoyer.
+  function renderChoices(options) {
+    const group = document.createElement("div");
+    group.className = "answer-choices";
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", "Choisir une réponse");
+
+    options.forEach(({ label, object_id }, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.dataset.number = index + 1;
+      button.textContent = label;
+      button.setAttribute("aria-pressed", "false");
+      button.addEventListener("click", () => {
+        clearChoice();
+        button.setAttribute("aria-pressed", "true");
+        chatInput.value = label;
+        chatInput.focus();
+      });
+      if (object_id) {
+        button.addEventListener("mouseenter", () => previewChoice(object_id));
+        button.addEventListener("mouseleave", () => previewChoice(null));
+        button.addEventListener("focus", () => previewChoice(object_id));
+        button.addEventListener("blur", () => previewChoice(null));
+      }
+      group.append(button);
+    });
+
+    $("#chat-form").before(group);
+    return group;
+  }
+
+  function awaitClarification(question, onAnswer, options = []) {
+    stopDemo();
+    resolveClarification();
+    scenarioSelect.disabled = true;
+    $("#demo-btn").disabled = true;
+    chatInput.value = "";
+    chatInput.placeholder = options.length ? "Ou écrivez votre réponse…" : "Répondre à la question…";
+    const choices = options.length ? renderChoices(options) : null;
+    addMessage("agent", question, "question");
+    state.clarification = { onAnswer, choices };
+    setSystem({ agent: "waiting_user" });
+    setResult({
+      status: "clarification_needed",
+      attempts: 0,
+      explanation: "Commandes bloquées jusqu’à votre réponse.",
+      clarification_question: question,
+    });
+    chatInput.focus();
+  }
+
+  function resolveClarification() {
+    if (!state.clarification) return;
+    state.clarification.choices?.remove();
+    previewChoice(null);
+    chatInput.value = "";
+    state.clarification = null;
+    scenarioSelect.disabled = false;
+    $("#demo-btn").disabled = false;
+    chatInput.placeholder = instructionPlaceholder;
+    $("#mission-result").hidden = true;
+    setSystem({ agent: "thinking" });
+  }
+
   // La phase en cours s'affiche dans le plan d'action (étapes et statut).
   function setPhase(phase) {
     state.phase = phase;
@@ -220,6 +296,7 @@
   // Motifs d'une décision (champ `reason` d'un événement "plan").
   const REASON_FR = {
     instruction: "destination indiquée dans la consigne",
+    clarification: "cube choisi après précision de l’utilisateur",
     same_color: "plateau de la même couleur",
     retry_higher_approach: "nouvelle tentative, approche plus haute",
   };
@@ -283,7 +360,6 @@
     const log = $("#event-log");
     log.append(item);
     scrollToBottom(log);
-    return item;
   }
 
   // { type: "plan", action, object_id, destination_id, reason, attempt }
@@ -426,7 +502,7 @@
     ].join("; ");
 
     return `
-      <div class="${classes.join(" ")}" style="${style}">
+      <div class="${classes.join(" ")}" data-object-id="${escapeHtml(item.id)}" style="${style}">
         <span><b>${escapeHtml(label)}</b></span>
       </div>`;
   }
@@ -767,7 +843,10 @@
   // Affiche un MissionResult.
   function setResult(result) {
     const box = $("#mission-result");
-    const title = `${RESULT_TITLES[result.status]} · ${result.attempts} tentative${result.attempts > 1 ? "s" : ""}`;
+    let title = RESULT_TITLES[result.status];
+    if (result.attempts) {
+      title += ` · ${result.attempts} tentative${result.attempts > 1 ? "s" : ""}`;
+    }
 
     let html = `<strong>${title}</strong>${escapeHtml(result.explanation)}`;
     if (result.last_error) {
@@ -797,6 +876,7 @@
   }
 
   function reset() {
+    resolveClarification();
     setSimulation(null);
     state.scene = null;
     state.plan = null;
@@ -820,6 +900,8 @@
 
   const ui = {
     addMessage,
+    awaitClarification,
+    resolveClarification,
     logEvent,
     setPhase,
     setScene,
@@ -846,6 +928,7 @@
 
   const scenarioSelect = $("#scenario-select");
   const chatInput = $("#chat-text");
+  const instructionPlaceholder = chatInput.placeholder;
 
   const scenarioOptions = MOCK.SCENARIOS.map(
     (scenario) => `<option value="${scenario.id}">${escapeHtml(scenario.label)}</option>`
@@ -866,6 +949,8 @@
     chatInput.focus();
   });
 
+  chatInput.addEventListener("input", clearChoice);
+
   $("#chat-form").addEventListener("submit", (event) => {
     event.preventDefault();
     const text = chatInput.value.trim();
@@ -873,6 +958,13 @@
 
     addMessage("user", text);
     chatInput.value = "";
+
+    if (state.clarification) {
+      const { onAnswer } = state.clarification;
+      resolveClarification();
+      onAnswer?.(text);
+      return;
+    }
 
     // TODO : envoyer la consigne au backend agent
     addMessage("system", "Backend agent non branché : consigne non envoyée.");
@@ -890,14 +982,19 @@
     demoTimers = [];
   }
 
-  $("#demo-btn").addEventListener("click", () => {
+  function playDemo(steps) {
     stopDemo();
+    demoTimers = steps.map(([delayMs, run]) => setTimeout(run, delayMs));
+  }
+
+  $("#demo-btn").addEventListener("click", () => {
     chatInput.value = "";
-    demoTimers = MOCK.DEMO(ui, scenarioSelect.value).map(([delayMs, run]) => setTimeout(run, delayMs));
+    playDemo(MOCK.DEMO(ui, scenarioSelect.value, playDemo));
   });
 
   $("#estop-btn").addEventListener("click", () => {
     stopDemo();
+    resolveClarification();
     if (state.simulated) {
       $(".camera-overlay .is-target")?.getAnimations().forEach((animation) => animation.pause());
       setSimulation("Arrêt d’urgence");
@@ -913,5 +1010,5 @@
 
   reset();
   setJoints(MOCK.JOINTS);
-  addMessage("system", "Choisissez S1 ou S3, puis « Rejouer une démo ». Par défaut, la démo joue S3.");
+  addMessage("system", "Choisissez S1, S3 ou S9, puis « Rejouer une démo ». Par défaut, la démo joue S3.");
 })();

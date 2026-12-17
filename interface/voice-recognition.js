@@ -91,6 +91,7 @@
       .join("")
       .trim();
     chatInput.value = [prefix, transcript].filter(Boolean).join(" ");
+    chatInput.dispatchEvent(new Event("input", { bubbles: true }));
   };
 
   recognition.onerror = (event) => {
