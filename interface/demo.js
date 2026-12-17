@@ -1,0 +1,57 @@
+import { $, escapeHtml } from "./utils.js";
+import "./mock.js";
+
+const { MOCK } = window;
+
+const scenarioSelect = $("#scenario-select");
+const chatInput = $("#chat-text");
+
+function findScenario(id) {
+  return MOCK.SCENARIOS.find((scenario) => scenario.id === id);
+}
+
+export function setMission(id) {
+  const scenario = findScenario(id);
+  $("#mission-title").textContent = scenario ? `Mission ${scenario.label}` : "Mission libre";
+  $("#scenario-select").value = id;
+}
+
+// Démo factice : chaque étape de MOCK.DEMO est programmée avec setTimeout.
+let demoTimers = [];
+
+export function stopDemo() {
+  demoTimers.forEach(clearTimeout);
+  demoTimers = [];
+}
+
+function playDemo(steps) {
+  stopDemo();
+  demoTimers = steps.map(([delayMs, run]) => setTimeout(run, delayMs));
+}
+
+export function initDemo(ui) {
+  ui.setJoints(MOCK.JOINTS);
+  const scenarioOptions = MOCK.SCENARIOS.map(
+    (scenario) => `<option value="${scenario.id}">${escapeHtml(scenario.label)}</option>`
+  );
+  scenarioSelect.innerHTML = `<option value="">Mission libre</option>${scenarioOptions.join("")}`;
+
+  // Choisir un scénario pré-remplit la consigne correspondante.
+  scenarioSelect.addEventListener("change", () => {
+    if (demoTimers.length) {
+      stopDemo();
+      ui.reset();
+      ui.setSystem({ robot: "idle" });
+      ui.setJoints(MOCK.JOINTS);
+    }
+    setMission(scenarioSelect.value);
+    const scenario = findScenario(scenarioSelect.value);
+    chatInput.value = scenario ? scenario.prompt : "";
+    chatInput.focus();
+  });
+
+  $("#demo-btn").addEventListener("click", () => {
+    chatInput.value = "";
+    playDemo(MOCK.DEMO(ui, scenarioSelect.value, playDemo));
+  });
+}

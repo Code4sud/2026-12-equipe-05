@@ -8,6 +8,15 @@ python3 -m http.server 8765   # depuis la racine du dépôt
 
 Puis ouvrir http://127.0.0.1:8765.
 
+## Organisation des modules
+
+Les modules ES natifs nécessitent un serveur HTTP en local. Ouvrir directement la page en `file://` peut bloquer leur chargement.
+
+- `app.js` initialise les composants, coordonne la remise à zéro et expose `window.AgentUI`. Les scripts de caméra et de dictée sont chargés ensuite dans cet ordre par `index.html`.
+- `components/` regroupe la conversation, le journal, la scène, le plan, les statuts, les articulations et le résultat. Chaque composant gère son propre état.
+- `state.js` partage la scène détectée entre les composants. `utils.js` rassemble les libellés communs et les fonctions de formatage.
+- `demo.js` charge `mock.js`, gère le choix du scénario et programme les étapes de la démo.
+
 ## Rejouer une démo
 
 Choisir **S1**, **S3** ou **S9** dans le menu, puis cliquer sur **Rejouer une démo**. La démo utilise la consigne du scénario. Pour « Mission libre » et les scénarios sans démo, le menu bascule sur S3. Changer de scénario interrompt la lecture et efface le journal précédent.
@@ -70,7 +79,7 @@ AgentUI.setResult(missionResult)                   // MissionResult
 AgentUI.setCamera("top", url)                     // déjà alimenté par cameras.js
 ```
 
-Les `TODO` dans `app.js` marquent les points à brancher : envoi de la consigne, arrêt d'urgence.
+Les deux points à brancher sont l’envoi de la consigne dans `components/chat.js` et l’arrêt d’urgence dans `app.js`.
 
 ### Demande de précision
 
@@ -123,7 +132,7 @@ Quatre types d'événements :
 |---|---|
 | `action` | Index de l'action dans `Plan.actions` (optionnel). Affiché « action 1, 2… ». |
 | `object_id`, `destination_id` | Identifiants de la `Scene`, affichés « cube petit bleu », « plateau bleu ». |
-| `reason`, `check` | Codes traduits par `REASON_FR` et `CHECK_FR` (`app.js`) ; un code inconnu s'affiche tel quel. |
+| `reason`, `check` | Codes traduits par `REASON_FR` et `CHECK_FR` (`components/journal.js`) ; un code inconnu s'affiche tel quel. |
 | `step` | Étape de `PICK_AND_PLACE_STEPS`, traduite par `STEP_FR`. |
 | `tool`, `args` | `move_pose` (x, y, z en mètres), `move_joints` (degrés), `move_gripper` (`gripper` en degrés), comme dans `robot/robot_api.py`. |
 | `id`, `command_id` | Lient un résultat à sa commande. Sans `command_id`, le résultat va à la dernière commande en attente. |
