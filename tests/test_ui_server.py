@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
+from agent import ui_server
 from agent.models import Scene
 from agent.perception import AlwaysSuccessVerifier, StaticSceneObserver
 from agent.ui_server import (
@@ -879,13 +880,28 @@ def test_chat_reprise_de_prise(reussite, vide):
         assert textes[5:] == [echec, "J’arrête la mission après cet échec."]
 
 
-def test_chat_tri():
+def test_chat_tri(monkeypatch):
     scene = SCENE.model_copy(deep=True)
     rouge = scene.platforms[0].model_copy(deep=True)
     rouge.id, rouge.color, rouge.position.y = "rouge", "red", -0.15
     scene.platforms.append(rouge)
+
+    # Le tri réobserve après chaque cube : chaque objet déplacé arrive à son dépôt.
+    def poser(agent, plan):
+        publier(agent, plan)
+        for action in plan.actions:
+            objet = next(o for o in scene.objects if o.id == action.object_id)
+            depot = next(w.position for w in action.waypoints if w.label == "dépôt")
+            objet.position.x, objet.position.y, objet.on_tray = depot.x, depot.y, action.destination_id
+
+    class Photos:
+        def observe(self):
+            return scene.model_copy(deep=True)
+
+    publier = ui_server._AgentInterface._publier_plan_execute
+    monkeypatch.setattr(ui_server._AgentInterface, "_publier_plan_execute", poser)
     textes = _conversation("Range tous les cubes sur les plateaux de même couleur.",
-                           observer_factory=lambda api: StaticSceneObserver(scene))
+                           observer_factory=lambda api: Photos())
     assert textes[0] == "Je vois trois cubes et deux plateaux."
     assert [t[:12] for t in textes if t.startswith("Cube")] == [f"Cube {i} sur 3" for i in range(1, 4)]
     assert sum("Mission réussie" in t for t in textes) == 1

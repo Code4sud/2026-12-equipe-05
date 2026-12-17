@@ -44,6 +44,18 @@ Un champ inconnu est refusé : un JSON du LLM qui invente des coordonnées écho
 
 Gauche et droite suivent le repère ROS : +y est à gauche du robot. Si la caméra ou le jury lisent la scène dans l'autre sens, `LEFT_IS_POSITIVE_Y=0` inverse ce sens.
 
+## Rangements (S3, S4, S7)
+
+Une consigne de tri (`sort_objects`) passe par une boucle dédiée de l'agent (`Agent._run_sort`) :
+
+1. fixer la destination de chaque objet sur la scène de départ, exceptions comprises. « Le plus à droite » désigne donc toujours le même cube, même après des déplacements (`agent/suivi_tri.py`) ;
+2. déplacer **un seul** cube : le plus dégagé (`next_action`), pour limiter les collisions ;
+3. réobserver : si le cube n'est pas vu sur son plateau, il est retenté seul, au plus `MAX_ATTEMPTS` fois, puis abandonné sans bloquer les autres ;
+4. un cube caché ou hors de portée est signalé et sauté ;
+5. à la fin, `SceneVerifier` compare une nouvelle image à la scène de départ pour tous les déplacements. Un seul cube non rangé donne un échec, et le compte-rendu liste les déplacements.
+
+Lancement : `python scripts/run_level2.py S3 --seed 1`. Le serveur MCP n'utilise pas encore cette boucle : `move_robot` y exécute le plan complet.
+
 ## Agent de démo
 
 Le serveur observe la scène, puis demande au modèle de traduire la consigne en

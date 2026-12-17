@@ -179,6 +179,10 @@ DROP_SPACING = float(os.environ.get("DROP_SPACING", "0.03"))
 _CALIBRATION = json.loads((Path(__file__).parent / "calibration.json").read_text(encoding="utf-8"))
 TIP_OFFSET_M = float(os.environ.get("TIP_OFFSET_M", _CALIBRATION["tip_offset_m"]))
 
+# Rangement (#12) : un objet qui a bougé de moins de cette distance entre deux
+# photos est considéré comme le même (mètres). Un cube fait 2,5 à 3,5 cm.
+SAME_OBJECT_RADIUS = float(os.environ.get("SAME_OBJECT_RADIUS", "0.03"))
+
 # Nombre maximal de replanifications après un échec, pour une même consigne.
 MAX_ATTEMPTS = int(os.environ.get("MAX_ATTEMPTS", "3"))
 

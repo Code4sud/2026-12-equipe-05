@@ -31,7 +31,7 @@ from typing import Any, Callable, Protocol
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent.memory import ConversationMemory
-from agent.models import Instruction, MissionResult, Plan, Scene
+from agent.models import Instruction, MissionResult, Plan, PlanAction, Scene
 from agent.nlp_parser import (
     InstructionParseError,
     LanguageModel,
@@ -43,10 +43,13 @@ from agent.planner import (
     PlanningError,
     ReachError,
     build_plan,
+    next_action,
+    plan_move,
     replan,
     to_controller_steps,
     validate_plan,
 )
+from agent.suivi_tri import SuiviTri
 from config import settings
 from config.settings import APPROACH_Z, GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS
 from robot.kinematics import vertical_path
@@ -260,6 +263,10 @@ class Agent:
         self.result: MissionResult | None = None
         self.attempts = 0
         self.last_error: str | None = None
+        # Déplacements d'un rangement, dans l'ordre : le compte-rendu de la mission.
+        self.moves: list[dict[str, Any]] = []
+        # Rangement en cours : (rang du cube déplacé, nombre de cubes à ranger).
+        self.progress: tuple[int, int] | None = None
         # Plans construits sur la scène courante : une nouvelle photo les périme.
         self._plans: dict[str, Plan] = {}
         self._arm_in_view = False
@@ -605,6 +612,8 @@ class Agent:
         self.attempts = 0
         self.scene_before = None
         self.executed_plan = None
+        self.moves = []
+        self.progress = None
 
     def process_instruction(self, phrase: str) -> MissionResult:
         """Mission complète : compréhension, plan, exécution et vérification déterministes.
@@ -623,6 +632,9 @@ class Agent:
             self.call_tool("ask_clarification", {"question": instruction.clarification_needed})
             assert self.result is not None
             return self.result
+
+        if instruction.action == "sort_objects":
+            return self._run_sort(instruction)
 
         while True:
             self.attempts += 1
@@ -650,6 +662,126 @@ class Agent:
                 self.last_error = str(exc)
 
         return self._failure(self.last_error or "mission non menée à son terme")
+
+    def _run_sort(self, instruction: Instruction) -> MissionResult:
+        """Rangement (S3, S4, S7) : un objet à la fois, nouvelle observation entre deux.
+
+        Les destinations sont fixées sur la scène de départ (``SuiviTri``). À
+        chaque tour, le plus dégagé des objets mal placés est déplacé. Un échec
+        est retenté pour cet objet seul, au plus ``max_attempts`` fois, puis
+        l'objet est abandonné sans bloquer les autres. Le verdict final compare
+        la dernière photo à la scène de départ, avec tous les déplacements.
+        """
+        try:
+            depart = self._require_scene()
+            suivi = SuiviTri(instruction, depart)
+        except (ObservationError, PlanningError) as exc:
+            return self._sort_failure(str(exc))
+        total = len(suivi.en_attente())
+        # Garde-fou : chaque objet a droit à max_attempts essais.
+        budget = max(1, total) * self.max_attempts
+        executed: dict[str, PlanAction] = {}
+        unreachable: list[str] = []
+
+        while attente := suivi.en_attente():
+            scene = suivi.scene
+            candidates: dict[str, Any] = {}
+            unreachable = []
+            for cible in attente:
+                if cible.echecs >= self.max_attempts:
+                    continue
+                plateau = suivi.plateau(cible)
+                if cible.vu is None or plateau is None:
+                    absent = cible.depart.id if cible.vu is None else cible.plateau.id
+                    unreachable.append(f"{cible.depart.id} ({absent} n'est plus visible)")
+                    continue
+                try:
+                    # Un objet caché ou hors de portée ne bloque pas les autres.
+                    candidates[cible.vu.id] = (cible, plan_move(cible.vu, plateau, scene))
+                except (PlanningError, SafetyError) as exc:
+                    unreachable.append(f"{cible.depart.id} ({exc})")
+            if not candidates or self.attempts >= budget:
+                break
+
+            action = next_action(Plan(actions=[item[1] for item in candidates.values()]), scene)
+            cible = candidates[action.object_id][0]
+            self.attempts += 1
+            self.progress = (max(1, total - len(attente) + 1), max(total, 1))
+            self.plan = Plan(actions=[action])
+            self.plan_id = _plan_key(self.plan)
+            self._plans[self.plan_id] = self.plan
+            record = {
+                "step": self.attempts,
+                "object": cible.depart.id,
+                "color": cible.depart.color,
+                "size": cible.depart.size,
+                "destination": cible.plateau.id,
+                "status": "ok",
+            }
+            self.moves.append(record)
+            if cible.au_depart:
+                executed[cible.depart.id] = action.model_copy(
+                    update={"object_id": cible.depart.id, "destination_id": cible.plateau.id}
+                )
+            try:
+                self.call_tool("move_robot")
+            except AgentError as exc:
+                self.last_error = str(exc)
+                record["status"] = f"échec : {exc}"
+            try:
+                self.call_tool("observe_scene")
+            except AgentError as exc:
+                return self._sort_failure(str(exc))
+            suivi.mettre_a_jour(self._require_scene())
+            if suivi.range(cible):
+                record["status"] = "ok"  # seule la photo fait foi
+            else:
+                if record["status"] == "ok":
+                    record["status"] = "échec : objet non vu sur le plateau après le dépôt"
+                    self.last_error = f"{cible.depart.id} non vu sur {cible.plateau.id}"
+                cible.echecs += 1
+
+        # Verdict sur l'ensemble : scène de départ et tous les déplacements.
+        self.scene_before = depart
+        self.executed_plan = Plan(actions=list(executed.values())) if executed else None
+        try:
+            self.call_tool("verify_result")
+        except AgentError as exc:
+            return self._sort_failure(str(exc))
+        assert self.result is not None
+        restants = [cible.depart.id for cible in suivi.en_attente()]
+        if self.result.success and not restants:
+            self.result = self.result.model_copy(
+                update={"attempts": self.attempts,
+                        "explanation": f"{self.result.explanation} {self._moves_report()}"}
+            )
+            return self.result
+        reason = self.result.last_error or f"objet(s) non rangé(s) : {', '.join(restants)}"
+        abandoned = [c.depart.id for c in suivi.en_attente() if c.echecs >= self.max_attempts]
+        if abandoned:
+            reason = f"{reason}. Abandonné(s) après {self.max_attempts} essais : {', '.join(abandoned)}"
+        if unreachable:
+            reason = f"{reason}. Non planifiable(s) : {'; '.join(unreachable)}"
+        return self._sort_failure(reason)
+
+    def _moves_report(self) -> str:
+        if not self.moves:
+            if self.result is not None and self.result.success:
+                return "Aucun déplacement : la scène était déjà rangée."
+            return "Aucun déplacement effectué."
+        lines = [
+            f"{m['step']}. {m['object']} → {m['destination']}"
+            + ("" if m["status"] == "ok" else f" ({m['status']})")
+            for m in self.moves
+        ]
+        return "Déplacements : " + " ; ".join(lines) + "."
+
+    def _sort_failure(self, reason: str) -> MissionResult:
+        result = self._failure(reason)
+        self.result = result.model_copy(
+            update={"explanation": f"{result.explanation} {self._moves_report()}"}
+        )
+        return self.result
 
     def _failure(self, reason: str) -> MissionResult:
         self.last_error = reason

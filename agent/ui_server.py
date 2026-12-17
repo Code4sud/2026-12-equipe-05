@@ -217,7 +217,9 @@ class _AgentInterface(Agent):
         return entree
 
     def _publier_plan_execute(self, plan: Plan) -> None:
-        self.commentaire = Commentaire(plan, self.scene_before, self.instruction.action == "sort_objects")
+        self.commentaire = Commentaire(
+            plan, self.scene_before, self.instruction.action == "sort_objects", self.progress
+        )
         if self.trace is not None:
             self.trace.ligne("plan", tentative=self.attempts, plan=plan.model_dump(mode="json"))
 

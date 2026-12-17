@@ -84,11 +84,11 @@ class AgentBanc(_AgentInterface):
             self._arm_in_view = False
         return super()._verify_result()
 
-    def _attempt(self):
+    def call_tool(self, name, arguments=None):
         # Le bras qui masque le cube après une panne ne doit pas provoquer
         # une nouvelle planification sur une scène devenue inexploitable.
         try:
-            return super()._attempt()
+            return super().call_tool(name, arguments)
         except AgentError:
             if self.robot.api.bloque:
                 raise RuntimeError(self.robot.api.cause_blocage) from None

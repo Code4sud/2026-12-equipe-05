@@ -42,11 +42,12 @@ def _objet(obj: SceneObject, *, approche: bool) -> str:
 class Commentaire:
     """État local à une tentative, sans incidence sur la mémoire du modèle."""
 
-    def __init__(self, plan: Plan, scene: Scene, tri: bool):
+    def __init__(self, plan: Plan, scene: Scene, tri: bool, progression: tuple[int, int] | None = None):
         self.actions = plan.actions
         self.objets = {obj.id: obj for obj in scene.objects}
         self.plateaux = {p.id: "plateau " + _COULEURS[p.color] for p in scene.platforms}
         self.tri = tri
+        self.progression = progression  # tri : (rang du cube, nombre de cubes à ranger)
         self.confirmee = False
         self.reprise = False
         self.echec = False
@@ -80,7 +81,8 @@ class Commentaire:
             self.confirmee = False
             rang = ""
             if self.tri or len(self.actions) > 1:
-                rang = f"{nom.capitalize()} {i + 1} sur {len(self.actions)}. "
+                n, total = self.progression or (i + 1, len(self.actions))
+                rang = f"{nom.capitalize()} {n} sur {total}. "
             return f"{rang}Je me positionne au-dessus {_objet(obj, approche=True)}."
         elif phase == "pick" and geste == "lift" and debut:
             if action.destination_id is None:
@@ -115,6 +117,9 @@ def conclusion(resultat: MissionResult, commentaire: Commentaire | None) -> str 
             return "Mouvement terminé. La scène figée ne permet pas de vérifier le résultat."
         return commentaire.succes() if commentaire else "Mission réussie !"
     raison = resultat.last_error or ""
+    if commentaire and commentaire.progression and "observation impossible" not in raison:
+        portee = " Au moins un objet est hors de portée." if "hors de portée" in raison else ""
+        return f"Le rangement est incomplet.{portee}"
     if "hors de portée" in raison:
         return "Je m’arrête. La cible est hors de portée."
     if "observation impossible" in raison:
