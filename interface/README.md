@@ -116,10 +116,10 @@ Le client met à jour les composants via `window.AgentUI` (`app.js`) :
 ```js
 AgentUI.addMessage("agent", "texte", "question")   // variantes : question | error
 AgentUI.logEvent(event)                            // journal, voir « Journal structuré »
-AgentUI.setPhase("plan")                           // understand, perceive, plan, execute, verify, done
+AgentUI.setPhase("plan")                           // perceive, understand, plan, execute, verify, done
 AgentUI.setScene(scene)                            // Scene
 AgentUI.setPlan(plan)                              // Plan
-AgentUI.setActiveAction(0, "approach")          // étape du contrôleur robot
+AgentUI.setActiveAction(0, "lower", "place")       // geste du contrôleur et phase pick | place
 AgentUI.completeAction(0)
 AgentUI.setSystem({ agent: "executing", robot: "moving", vision: "ready" })
 AgentUI.setConnection("backend", "ok")             // ok | error | unknown | off
@@ -175,5 +175,7 @@ Le panneau « Journal » montre les observations, les appels au modèle, les com
 | `args` (valeurs) | Identifiant de la scène (affiché « cube petit bleu », « plateau bleu »), nombre, texte ou petit objet `{ clé: valeur }`. |
 
 Rendu : une commande s'affiche en attente (point bleu), puis passe à ✓ quand son résultat arrive, ou à ✕ avec l'`error_message`. En tête du panneau, un compteur indique le nombre de commandes et d'échecs.
+
+Le plan d'action suit l'ordre réel d'une mission. **Observer la scène** démarre avec la mission, **Comprendre la consigne** commence quand `observe_scene` est journalisé, **Planifier les mouvements** quand un `appel_llm` réussit, puis chaque `robot_step` passe à l'exécution. Pendant une action, le sous-titre traduit le geste du contrôleur (phase `pick` ou `place`) en étape de `PlanAction.steps`, par exemple « descente · 6/8 ». Sans modèle (agent déterministe), la compréhension reste affichée jusqu'au premier mouvement.
 
 Les entrées `ToolLog` du backend sont consommées dans l'ordre de leur index. `verify_result` devient une vérification `mission_result`. `ask_clarification` s'affiche dans la conversation. Si l'index `next` renvoyé est inférieur à l'index demandé, l'interface vide le journal et reprend la lecture à zéro.

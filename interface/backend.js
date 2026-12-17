@@ -7,6 +7,7 @@ const TIMEOUT_CHARGEMENT_MS = 120000;
 // Arrêt : un seul POST /move/stop, mais la sandbox peut mettre jusqu'à 30 s.
 const TIMEOUT_ARRET_MS = 35000;
 const ECHECS_AVANT_ERREUR = 3;
+const PHASES = ["perceive", "understand", "plan", "execute", "verify", "done"];
 const ETATS_SYSTEME = {
   agent: ["idle", "thinking", "executing", "waiting_user", "done", "error"],
   robot: ["idle", "moving", "stopped", "error", "unknown"],
@@ -109,6 +110,7 @@ export function creerBackend(base, ui) {
   let questionAffichee = null;
   let indexQuestion = null;
   let empreintes = {};
+  let phaseAffichee = null;
 
   async function appeler(route, { corps, signal, timeoutMs = TIMEOUT_MS } = {}) {
     if (!base) throw new Error("backend agent non branché");
@@ -224,7 +226,15 @@ export function creerBackend(base, ui) {
     }
   }
 
+  // Les phases n'avancent que dans un sens, sauf l'exécution qui reprend après un échec.
+  function afficherPhase(phase, { avancer = true } = {}) {
+    if (avancer && PHASES.indexOf(phase) <= PHASES.indexOf(phaseAffichee)) return;
+    phaseAffichee = phase;
+    ui.setPhase(phase);
+  }
+
   function reinitialiserMission() {
+    phaseAffichee = null;
     questionAffichee = null;
     indexQuestion = null;
     empreintes = {};
@@ -305,7 +315,9 @@ export function creerBackend(base, ui) {
       return;
     }
 
-    if (debutMission) ui.setPhase("understand");
+    // Une mission commence par l'observation de la scène (aussi après une relecture du journal).
+    const missionActive = nouvelleMission.running || etat.next > (nouvelleMission.journal_start ?? 0);
+    if (nouvelleMission.id != null && missionActive && phaseAffichee === null) afficherPhase("perceive");
     for (const ligne of lignes) {
       if (ligne.index < index) continue;
       convertirToolLog(ligne).forEach(ui.logEvent);
@@ -315,8 +327,8 @@ export function creerBackend(base, ui) {
         if (Number.isSafeInteger(action)) {
           if (start === undefined) {
             if (action === 0 && step === "approach" && phase === "pick") ui.setPlan(etat.plan);
-            ui.setPhase("execute");
-            ui.setActiveAction(action, step);
+            afficherPhase("execute", { avancer: false });
+            ui.setActiveAction(action, step, phase);
           } else if (ligne.error) {
             ui.failAction(action);
           } else if (last) {
@@ -324,11 +336,15 @@ export function creerBackend(base, ui) {
           }
         }
       } else if (missionCourante && ligne.name === "verify_result") {
-        ui.setPhase("verify");
+        afficherPhase("verify");
+      } else if (missionCourante && !ligne.error && ligne.name === "observe_scene") {
+        afficherPhase("understand"); // scène vue : la consigne est lue ensuite
+      } else if (missionCourante && !ligne.error && ligne.name === "appel_llm") {
+        afficherPhase("plan"); // consigne comprise : le plan est construit au premier mouvement
       }
       index = ligne.index + 1;
     }
-    if (resultat?.status === "success") ui.setPhase("done");
+    if (resultat?.status === "success") afficherPhase("done");
     index = etat.next;
   }
 

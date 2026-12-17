@@ -31,3 +31,41 @@ test("les messages précèdent la question, sans doublon à la relecture", async
   backend.stop();
   assert.deepEqual(chat, ["Observation", "Objectif", "Lequel ?", "Reprise"]);
 });
+
+test("les phases suivent l'ordre réel : observer, comprendre, planifier", async (t) => {
+  const appels = [];
+  const ui = new Proxy({
+    setPhase: (phase) => appels.push(phase),
+    setActiveAction: (...args) => appels.push(`action:${args.join(",")}`),
+  }, { get: (objet, cle) => objet[cle] ?? (() => {}) });
+  const etat = { mission: { id: "m", running: true, journal_start: 0 }, next: 0, journal: [] };
+  const backend = creerBackend("hors-ligne", ui);
+  t.mock.method(globalThis, "fetch", async () => ({ ok: true, json: async () => etat }));
+  let lire;
+  t.mock.method(globalThis, "setTimeout", (fn) => { lire = fn; });
+  backend.start();
+  await new Promise(setImmediate);
+  const ajouter = async (...lignes) => {
+    etat.journal = lignes.map((ligne, i) => ({ index: etat.next + i, ...ligne }));
+    etat.next += lignes.length;
+    await lire();
+  };
+
+  await ajouter();
+  await ajouter({ name: "observe_scene" });
+  await ajouter({ name: "appel_llm", arguments: { fournisseur: "oreus" }, error: "sans JSON" });
+  assert.deepEqual(appels, ["perceive", "understand"]);
+  await ajouter({ name: "appel_llm", arguments: { fournisseur: "gemini" } });
+  await ajouter({ name: "robot_step", arguments: { action: 0, step: "approach", phase: "pick", target: "x" } });
+  await ajouter({ name: "verify_result", error: "cube absent" });
+  // Reprise : nouvelle observation (sans retour en arrière), puis exécution.
+  await ajouter({ name: "observe_scene" });
+  await ajouter({ name: "robot_step", arguments: { action: 0, step: "lower", phase: "place", target: "x" } });
+  etat.result = { status: "success" };
+  await ajouter({ name: "verify_result", result: { status: "success" } });
+  backend.stop();
+  assert.deepEqual(appels, [
+    "perceive", "understand", "plan", "execute", "action:0,approach,pick", "verify",
+    "execute", "action:0,lower,place", "verify", "done",
+  ]);
+});

@@ -1,8 +1,9 @@
 import { $, escapeHtml, actionLabel, STEP_FR } from "../utils.js";
 
+// Ordre réel d'une mission : le backend observe la scène avant de lire la consigne.
 const PHASES = [
-  { key: "understand", label: "Compréhension" },
   { key: "perceive", label: "Perception" },
+  { key: "understand", label: "Compréhension" },
   { key: "plan", label: "Planification" },
   { key: "execute", label: "Exécution" },
   { key: "verify", label: "Vérification" },
@@ -28,7 +29,7 @@ export function setPhase(phase) {
 
 /* =========================================================================
    Plan d'action
-   Étapes affichées : 3 étapes fixes (comprendre, observer, planifier),
+   Étapes affichées : 3 étapes fixes (observer, comprendre, planifier),
    une étape par PlanAction, puis la vérification finale.
    ========================================================================= */
 
@@ -42,6 +43,26 @@ function phaseStatus(phaseKey) {
   return "done";
 }
 
+// Geste du contrôleur robot (phase pick ou place) → étape de PlanAction.steps.
+const PLAN_STEP = {
+  pick: {
+    approach: "approach_object",
+    open: "open_gripper",
+    lower: "grasp_object",
+    close: "grasp_object",
+    verify_result: "grasp_object", // contrôle de la prise avant la levée
+    lift: "lift_object",
+    retract: "lift_object", // repli après une prise ratée
+  },
+  place: {
+    approach: "move_to_destination",
+    lower: "lower_object",
+    open: "release_object",
+    lift: "release_object",
+    retract: "release_object",
+  },
+};
+
 // Étape du plan correspondant à une PlanAction.
 function actionStep(action, index) {
   const progress = state.progress[index] || { status: "pending" };
@@ -52,7 +73,7 @@ function actionStep(action, index) {
   let detail = null;
   if (progress.status === "running" && progress.step) {
     const stepName = STEP_FR[progress.step] || progress.step;
-    const stepNumber = action.steps.indexOf(progress.step) + 1;
+    const stepNumber = action.steps.indexOf(PLAN_STEP[progress.phase]?.[progress.step]) + 1;
     detail = stepNumber ? `${stepName} · ${stepNumber}/${action.steps.length}` : stepName;
   }
 
@@ -73,8 +94,8 @@ function planStepItem(step) {
 
 function renderPlan() {
   const steps = [
-    { label: "Comprendre la consigne", status: phaseStatus("understand") },
     { label: "Observer la scène", status: phaseStatus("perceive") },
+    { label: "Comprendre la consigne", status: phaseStatus("understand") },
     { label: "Planifier les mouvements", status: phaseStatus("plan") },
   ];
 
@@ -120,8 +141,9 @@ export function setPlan(plan) {
   renderPlan();
 }
 
-export function setActiveAction(index, step) {
-  state.progress[index] = { status: "running", step };
+// step : geste du contrôleur (approach, lower…) ; phase : pick ou place.
+export function setActiveAction(index, step, phase) {
+  state.progress[index] = { status: "running", step, phase };
   renderPlan();
 }
 
