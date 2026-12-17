@@ -7,7 +7,7 @@ const JOINT_FR = {
   elbow_flex: "Coude",
   wrist_flex: "Poignet · flexion",
   wrist_roll: "Poignet · rotation",
-  gripper: "Pince",
+  gripper: "Pince · ouverture",
 };
 
 // Durée du glissement d'une position d'articulation à la suivante.
@@ -15,6 +15,8 @@ const JOINT_TWEEN_MS = 650;
 
 const shownJoints = {}; // nom → valeur affichée (radians)
 let jointFrame = null;
+let shownHeight = null;
+const heightFormat = new Intl.NumberFormat("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 
 function jointPercent(joint, value) {
   const percent = ((value - joint.min) / (joint.max - joint.min)) * 100;
@@ -47,7 +49,22 @@ function drawJoint(joint, value) {
 }
 
 // joints : [{ name, value, min, max }], valeurs en radians.
-export function setJoints(joints) {
+// z : altitude de la pointe en mètres dans base_link (table à −0,02 m).
+export function setJoints(joints, z = null) {
+  const height = Number.isFinite(z) ? (z + 0.02) * 100 : null;
+  const fromHeight = shownHeight ?? height;
+  const meter = $("#height-meter");
+  const motion = $("#height-motion");
+  const label = $("#height-value");
+  meter.hidden = height === null;
+  if (height === null) {
+    shownHeight = null;
+    label.textContent = "—";
+    motion.textContent = "";
+  } else {
+    motion.textContent = height > fromHeight ? "↑ Montée" : height < fromHeight ? "↓ Descente" : "Stable";
+  }
+
   const knownRows = joints.every((joint) => $(`#joints [data-joint="${joint.name}"]`));
   if (!knownRows) renderJointRows(joints);
 
@@ -61,6 +78,13 @@ export function setJoints(joints) {
   function frame(now) {
     const t = Math.min(1, (now - startedAt) / JOINT_TWEEN_MS);
     const eased = 1 - (1 - t) ** 3;
+
+    if (height !== null) {
+      shownHeight = fromHeight + (height - fromHeight) * eased;
+      label.textContent = heightFormat.format(shownHeight) + " cm";
+      meter.value = shownHeight;
+      if (t === 1) motion.textContent = "Stable";
+    }
 
     joints.forEach((joint) => {
       const from = start[joint.name];

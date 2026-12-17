@@ -30,7 +30,7 @@ function playDemo(steps) {
 }
 
 export function initDemo(ui) {
-  ui.setJoints(MOCK.JOINTS);
+  ui.setJoints(MOCK.JOINTS, MOCK.HOME_Z);
   const scenarioOptions = MOCK.SCENARIOS.map(
     (scenario) => `<option value="${scenario.id}">${escapeHtml(scenario.label)}</option>`
   );
@@ -42,7 +42,7 @@ export function initDemo(ui) {
       stopDemo();
       ui.reset();
       ui.setSystem({ robot: "idle" });
-      ui.setJoints(MOCK.JOINTS);
+      ui.setJoints(MOCK.JOINTS, MOCK.HOME_Z);
     }
     setMission(scenarioSelect.value);
     const scenario = findScenario(scenarioSelect.value);

@@ -1,4 +1,4 @@
-/* Console agent — layout : conversation | caméra | plan et journal.
+/* Console agent — layout : conversation et plan | caméras | robot et journal.
    Palette claire (gris-vert + accent émeraude) ;
    vert / ambre / rouge / bleu réservés aux statuts. */
 
@@ -141,7 +141,10 @@ button, input, select { font: inherit; color: inherit; }
   gap: var(--gap);
   padding: var(--gap);
 }
-.col-right { display: flex; flex-direction: column; gap: var(--gap); min-height: 0; }
+.col-left, .col-right { display: grid; gap: var(--gap); min-height: 0; min-width: 0; }
+.col-left { grid-template-rows: minmax(0, 65fr) minmax(0, 35fr); }
+.col-right { grid-template-rows: minmax(340px, 60fr) minmax(0, 40fr); }
+.col-left .panel-head, .col-right .panel-head { padding: 9px 14px; }
 
 .panel {
   background: var(--surface);
@@ -424,25 +427,19 @@ button, input, select { font: inherit; color: inherit; }
 .result[data-status="clarification_needed"] strong { color: var(--warn); }
 
 /* ---------- Plan d'action ---------- */
-/* Le plan s'affiche en entier tant qu'il tient ; c'est le bloc robot & scène qui défile. */
-.panel-plan { flex: 0 0 auto; max-height: 40%; }
-.progress {
-  display: flex; align-items: center; gap: 10px;
-  padding: 10px 14px 12px;
-  border-top: 1px solid var(--border);
-  flex-shrink: 0;
-}
-.progress-bar { flex: 1; height: 6px; border-radius: 3px; background: var(--surface-3); overflow: hidden; }
+.panel-plan .panel-head { position: relative; gap: 6px; flex-wrap: wrap; }
+.panel-plan .panel-meta { font-size: 11px; }
+.progress-bar { position: absolute; inset: auto 0 -1px; height: 3px; background: var(--surface-3); }
 .progress-bar span { display: block; height: 100%; width: 0; background: var(--accent); transition: width .5s ease; }
 .progress-label { font-size: 12px; color: var(--text-2); font-family: var(--mono); min-width: 38px; text-align: right; }
 
-.stepper { position: relative; list-style: none; margin: 0; padding: 10px 14px; overflow-y: auto; min-height: 0; scroll-behavior: smooth; }
+.stepper { position: relative; list-style: none; margin: 0; padding: 7px 10px; overflow-y: auto; min-height: 0; scroll-behavior: smooth; }
 .step {
   position: relative;
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 3px 6px;
+  padding: 2px 6px;
   border-radius: var(--radius-sm);
   font-size: 13px;
   transition: background-color .3s;
@@ -477,8 +474,6 @@ button, input, select { font: inherit; color: inherit; }
 .step[data-status="failed"] .step-label { color: var(--err); }
 
 /* ---------- Journal ---------- */
-/* Le journal garde au moins un tiers de la colonne ; le bloc robot & scène défile si besoin. */
-.panel-log { flex: 1 1 0; min-height: max(180px, 33%); }
 .event-log {
   list-style: none;
   margin: 0;
@@ -549,8 +544,19 @@ button, input, select { font: inherit; color: inherit; }
 .log-entry[data-type="verification"] .log-compare { font-weight: 400; }
 
 /* ---------- Robot & scène ---------- */
-.panel-world { flex: 0 1 auto; min-height: 120px; }
-.world-body { padding: 10px 14px 12px; overflow-y: auto; min-height: 0; }
+.world-body { display: flex; flex-direction: column; min-height: 0; padding: 10px 14px; }
+.gripper-height {
+  display: flex; align-items: center; gap: 9px; flex-shrink: 0;
+  padding: 8px 10px; margin-bottom: 10px; border-radius: var(--radius-sm);
+  background: var(--accent-soft); font-size: 12px; font-weight: 600;
+}
+#height-value { font: 600 14px var(--mono); white-space: nowrap; }
+#height-meter { flex: 1; min-width: 20px; height: 12px; }
+#height-meter::-webkit-meter-bar { background: #d3e4dc; border: 0; }
+#height-meter::-webkit-meter-optimum-value { background: var(--accent); }
+#height-motion { min-width: 66px; text-align: right; color: var(--text-2); font-size: 11px; }
+.joints { flex-shrink: 0; }
+.scene-list { min-height: 0; overflow-y: auto; align-content: start; }
 .world-body h3 { margin: 0 0 6px; }
 .world-body h3 + ul + h3 { margin-top: 12px; }
 .scene-list, .joints { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; font-size: 12px; }
@@ -582,18 +588,21 @@ button, input, select { font: inherit; color: inherit; }
 @media (max-width: 1200px) {
   .layout { grid-template-columns: 300px minmax(0, 1fr); }
   .panel-vision { min-height: 420px; }
-  .col-right { grid-column: 1 / -1; flex-direction: row; }
-  .col-right > .panel { flex: 1 1 0; height: 380px; min-height: 0; }
-  .panel-chat { max-height: 720px; }
+  .col-left { height: clamp(540px, 80vh, 720px); }
+  .col-right { grid-column: 1 / -1; grid-template-columns: 1fr 1fr; grid-template-rows: 380px; }
+
   .topbar { flex-wrap: wrap; }
 }
 @media (max-width: 800px) {
+  .topbar-right { width: 100%; flex-wrap: wrap; gap: 8px; }
+  .scenario { width: 100%; }
+  .scenario select { width: 100%; max-width: none; }
   .layout { grid-template-columns: 1fr; }
-  .col-right { flex-direction: column; }
-  .col-right > .panel { flex: none; height: auto; max-height: 420px; }
-  .panel-chat { min-height: 420px; }
+  .col-left { height: 620px; }
+  .col-right { grid-template-columns: 1fr; grid-template-rows: 400px 300px; }
+  .gripper-height { gap: 5px; padding-inline: 5px; }
   .panel-vision { min-height: clamp(360px, 105vw, 720px); }
 }
 @media (min-width: 1201px) {
-  body { height: 100vh; overflow: hidden; }
+  body { height: 100dvh; min-height: 600px; }
 }

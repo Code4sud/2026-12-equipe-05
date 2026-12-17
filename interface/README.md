@@ -50,16 +50,18 @@ Les commandes et les vérifications sont simulées, sans appel au robot. Les flu
 
 ## Layout
 
-Pensé pour la présentation : la caméra seule au centre, l'agent qui parle à gauche, le plan et le journal de ce qu'il fait à droite.
+Sur ordinateur, la conversation et le plan occupent la colonne gauche, les caméras restent au centre et le suivi du robot occupe la colonne droite. La liste des objets défile indépendamment des articulations.
 
 | Zone | Contenu | Données (`agent/models.py`) |
 |---|---|---|
 | Barre du haut | Icône, mission, pastilles d'état (agent, robot, vision, sandbox), scénario S1–S9, démo, arrêt d'urgence | — |
-| Gauche | Conversation (consigne, réponses, demandes de précision, micro) | `Instruction.clarification_needed` |
+| Gauche haut | Conversation (consigne, réponses, demandes de précision, micro) | `Instruction.clarification_needed` |
 | Centre | Caméra du dessus avec détections, vignettes profondeur et pince, résultat de la mission en bandeau | `Scene` (pixels dans l'image du dessus, 1280×720), `MissionResult` |
-| Droite haut | Plan d'action : phase en cours, progression, étapes | `Plan.actions[].steps` |
-| Droite milieu | Journal : décision, commandes envoyées et leur résultat, vérification (voir ci-dessous) | événements `AgentUI.logEvent` |
-| Droite bas | Articulations (animées d'une position à l'autre, en degrés) et scène détectée (objets et plateaux, positions en mètres) | `Scene` |
+| Gauche bas | Plan d'action : phase en cours, progression, étapes | `Plan.actions[].steps` |
+| Droite bas | Journal : décision, commandes envoyées et leur résultat, vérification (voir ci-dessous) | événements `AgentUI.logEvent` |
+| Droite haut | Hauteur de pince, articulations (animées d'une position à l'autre, en degrés) et scène détectée (objets et plateaux, positions en mètres) | `Scene` |
+
+La hauteur affichée en centimètres vaut `(z + 0,02) × 100`, avec la table comme origine. Les démos utilisent les altitudes commandées et une hauteur de repos estimée à 24 cm. Sans altitude, la jauge disparaît et la valeur affiche « — ».
 
 ## Brancher le backend
 
@@ -75,7 +77,7 @@ AgentUI.setActiveAction(0, "grasp_object")
 AgentUI.completeAction(0)
 AgentUI.setSystem({ agent: "executing", robot: "moving", vision: "ready" })
 AgentUI.setConnection("sandbox", "ok")              // ok | error | unknown, déjà alimenté par cameras.js
-AgentUI.setJoints(joints)                          // [{ name, value, min, max }] en radians, ex. /state/robot
+AgentUI.setJoints(joints, z)                       // articulations en radians, altitude optionnelle en mètres (base_link)
 AgentUI.setResult(missionResult)                   // MissionResult
 AgentUI.setCamera("top", url)                     // déjà alimenté par cameras.js
 ```

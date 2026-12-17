@@ -156,6 +156,8 @@ window.MOCK = (() => {
      Commandes du robot (valeurs de config/settings.py)
      ========================================================================= */
 
+  // Approximation de la posture de repos pour la démo, basée sur SAFE_Z.
+  const HOME_Z = 0.22;
   const APPROACH_Z = 0.12;
   const PLACE_Z = 0.045;
   const GRASP_Z = { small: 0.035, large: 0.06 };
@@ -245,7 +247,7 @@ window.MOCK = (() => {
       ui.setMission(scenario.id);
       if (simple) ui.setSimulation("Observation de la scène");
       ui.setSystem({ agent: "idle", robot: "idle" });
-      ui.setJoints(JOINTS);
+      ui.setJoints(JOINTS, HOME_Z);
     });
 
     after(400, () => {
@@ -287,6 +289,7 @@ window.MOCK = (() => {
       ? { actions: [{ ...PLAN.actions[0], object_id: selectedObject.id }] }
       : PLAN;
     let commandCount = 0;
+    let currentZ = HOME_Z;
 
     // Envoie une commande (et la posture affichée), puis son résultat.
     // error : error_message simulé ; absent = succès.
@@ -294,7 +297,11 @@ window.MOCK = (() => {
       const id = `cmd_${++commandCount}`;
       after(BETWEEN_COMMANDS_MS, () => {
         if (step) ui.setActiveAction(action, step);
-        ui.setJoints(joints);
+        if (!error) {
+          if (tool === "move_pose") currentZ = args.z;
+          if (tool === "move_joints") currentZ = HOME_Z;
+          ui.setJoints(joints, currentZ);
+        }
         ui.logEvent({ type: "command", id, action, step, tool, args });
         if (onStart) onStart();
       });
@@ -456,7 +463,8 @@ window.MOCK = (() => {
     });
     after(100, () => {
       ui.setSystem({ robot: "error" });
-      ui.setJoints(pose(-0.54, "home", GRIPPER_CLOSED));
+      currentZ = HOME_Z;
+      ui.setJoints(pose(-0.54, "home", GRIPPER_CLOSED), currentZ);
     });
     after(900, () => {
       ui.setSystem({ robot: "moving" });
@@ -497,5 +505,5 @@ window.MOCK = (() => {
     return steps;
   }
 
-  return { SCENARIOS, SCENE, PLAN, JOINTS, DEMO };
+  return { SCENARIOS, SCENE, PLAN, JOINTS, HOME_Z, DEMO };
 })();
