@@ -1,9 +1,9 @@
 # Interface — console de l'agent
 
-HTML, CSS et JS sans dépendance ni build. Les données affichées sont factices (`mock.js`) tant que le backend n'est pas branché.
+HTML, CSS et JS sans dépendance ni build. La page est `index.html` à la racine du dépôt (publiée telle quelle par GitHub Pages) ; ce dossier contient ses styles et scripts. Les données affichées sont factices (`mock.js`) tant que le backend n'est pas branché.
 
 ```bash
-cd interface && python3 -m http.server 8765
+python3 -m http.server 8765   # depuis la racine du dépôt
 ```
 
 Puis ouvrir http://127.0.0.1:8765. « Rejouer une démo » joue une mission S3 scénarisée.
@@ -15,7 +15,7 @@ Puis ouvrir http://127.0.0.1:8765. « Rejouer une démo » joue une mission S3 s
 - Autre sandbox : `?sandbox=http://hote:port`
 - Cadence : `?cam_ms=500` (délai minimal entre deux images d'une même caméra)
 - La pastille « Sandbox » et le badge « API REST » suivent la réussite des images.
-- Servir la page en `http://` : en HTTPS (GitHub Pages), le navigateur bloque les images de la sandbox, qui est en HTTP.
+- Sur GitHub Pages (HTTPS), le navigateur bloque les images de la sandbox, qui est en HTTP. Sur le poste de démo, dans Chrome : cadenas → Paramètres du site → Contenu non sécurisé → Autoriser, puis recharger. En local (`http://127.0.0.1`), rien à faire.
 - La profondeur n'est pas affichée : il faut lire les octets du PNG 16 bits, ce que l'absence d'en-tête CORS empêche. À faire passer par le backend.
 
 ## Layout
