@@ -221,6 +221,13 @@ GRASP_STEP_M = float(os.environ.get("GRASP_STEP_M", "0.06"))
 # Décalage signé du centre de prise ouvert le long de +X du repère sandbox.
 # À 30°, écart de 56 px à 0,74 m entre les bouts des doigts, soit 44 mm.
 OPEN_JAW_OFFSET_M = float(os.environ.get("OPEN_JAW_OFFSET_M", "-0.022"))
+# Grand cube : à 30° la pince s'arrête vers 25,5°, soit ~36 mm pour un cube de
+# 35 mm. Constaté le 17 décembre sur S2 seed 1 : le cube se coince à la
+# descente et la pince ne peut plus se fermer. On ouvre donc plus grand et on
+# recentre la cible entre les doigts. Écart estimé par interpolation linéaire
+# entre 30° (44 mm) et 60° (82 mm) : 63 mm à 45°, à mesurer dans Gazebo.
+GRIPPER_OPEN_LARGE = float(os.environ.get("GRIPPER_OPEN_LARGE", "45.0"))
+OPEN_JAW_OFFSET_LARGE_M = float(os.environ.get("OPEN_JAW_OFFSET_LARGE_M", "-0.0315"))
 if not 0 <= GRASP_MAX_TILT_DEG < 90:
     raise ValueError("GRASP_MAX_TILT_DEG doit être compris entre 0 et 90° exclu")
 if not math.isfinite(GRASP_STEP_M) or GRASP_STEP_M <= 0:

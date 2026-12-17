@@ -52,7 +52,7 @@ from agent.planner import (
 from agent.suivi_tri import SuiviTri
 from config import settings
 from config.settings import APPROACH_Z, GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS
-from robot.kinematics import vertical_path
+from robot.kinematics import jaw_offset_for, vertical_path
 from robot.robot_api import SandboxClient, SandboxError
 from robot.robot_controller import GraspFailedError, clear_view, execute_plan
 from robot.safety import SafetyError, emergency_stop
@@ -480,7 +480,8 @@ class Agent:
             if may_hold:
                 if settings.GRASP_MODE == "joints":
                     path = vertical_path(pick["x"], pick["y"], APPROACH_Z, pick["z"],
-                                         yaw_deg=pick.get("yaw_deg"))
+                                         yaw_deg=pick.get("yaw_deg"),
+                                         jaw_offset=jaw_offset_for(pick.get("size")))
                     release = [{"type": "move_joints", "joints": joints} for joints in path]
                 else:
                     release = [

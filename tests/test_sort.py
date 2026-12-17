@@ -312,12 +312,14 @@ def test_large_cubes_fit_between_the_open_fingers(name):
                           seen.model_copy(update={"objects": [obj]}))
         [pick] = to_controller_steps(plan, seen)
         tip, axes = forward(
-            vertical_path(pick["x"], pick["y"], settings.APPROACH_Z, pick["z"], yaw_deg=pick["yaw_deg"])[-1]
+            vertical_path(pick["x"], pick["y"], settings.APPROACH_Z, pick["z"], yaw_deg=pick["yaw_deg"],
+                          jaw_offset=settings.OPEN_JAW_OFFSET_LARGE_M)[-1],
+            jaw_offset=settings.OPEN_JAW_OFFSET_LARGE_M,
         )
         assert -0.020 < tip[2] < 0.005  # au-dessus de la table, 1 cm au moins sous le dessus
         skew = abs(math.remainder(math.degrees(math.atan2(axes[1, 0], axes[0, 0])) - obj.yaw_deg, 90))
         width = 0.035 * (math.cos(math.radians(skew)) + math.sin(math.radians(skew)))
-        assert width < 2 * abs(settings.OPEN_JAW_OFFSET_M) - 0.005
+        assert width < 2 * abs(settings.OPEN_JAW_OFFSET_LARGE_M) - 0.02  # 1 cm de marge par doigt
     assert all(o.yaw_deg is None for o in seen.objects if o.size == "small")  # réglage conservé
 
 

@@ -18,6 +18,7 @@ from config.settings import (
     GRASP_STEP_M,
     JOINT_LIMITS,
     JOINT_NAMES,
+    OPEN_JAW_OFFSET_LARGE_M,
     OPEN_JAW_OFFSET_M,
 )
 from robot.safety import SafetyError, check_limits, check_workspace
@@ -148,7 +149,7 @@ def _solutions(
 
 def _solve_path(
     points: Sequence[tuple[float, float, float]], *, yaw_deg: float | None,
-    max_tilt_deg: float, jaw_offset: float,
+    max_tilt_deg: float, jaw_offset: float, vary_tilt: bool = False,
 ) -> list[dict[str, float]]:
     if (not 0 <= max_tilt_deg < 90 or not math.isfinite(jaw_offset)
             or (yaw_deg is not None and not math.isfinite(yaw_deg))
@@ -174,11 +175,55 @@ def _solve_path(
                     break
             if paths:
                 return min(paths.values(), key=lambda path: abs(path[0]["wrist_roll"]))
+    if vary_tilt:
+        path = _varying_tilt_path(points, yaw, max_tilt_deg, count, jaw_offset)
+        if path is not None:
+            return path
     x, y, z = points[-1]
     raise KinematicsError(
         f"cible ou trajet inatteignable vers ({x:.3f}, {y:.3f}, {z:.3f}) m "
         f"avec une pince à {max_tilt_deg:g}° maximum de la verticale"
     )
+
+
+# Écart horizontal maximal de la pointe à mi-chemin entre deux points d'une
+# descente à inclinaison variable (interpolation articulaire de MoveIt).
+_MAX_DRIFT_M = 0.004
+
+
+def _varying_tilt_path(points, yaw, max_tilt_deg, count, jaw_offset):
+    """Descente dont l'inclinaison change d'un point à l'autre, même posture partout.
+
+    Près de la base, la pince doit être verticale en bas et inclinée en haut :
+    aucune inclinaison unique ne convient (constaté le 17 décembre sur S2 seed 1,
+    grand cube à 19 cm). Pour chaque point, on garde l'inclinaison la plus
+    verticale de la même branche, et la pointe doit rester à l'aplomb entre deux points.
+    """
+    tilts = [max_tilt_deg * index / count for index in range(count + 1)]
+    best: dict[tuple[int, int, int], list[dict[str, float]]] | None = None
+    for x, y, z in points:
+        found: dict[tuple[int, int, int], dict[str, float]] = {}
+        for tilt in tilts:
+            for direction in ((1, -1) if tilt else (1,)):
+                for key, joints in _solutions(x, y, z, math.radians(90 + direction * tilt), yaw, jaw_offset):
+                    found.setdefault(key, joints)
+        if best is None:
+            best = {key: [joints] for key, joints in found.items()}
+        else:
+            best = {
+                key: path + [found[key]] for key, path in best.items()
+                if key in found and _drift(path[-1], found[key], x, y, jaw_offset) <= _MAX_DRIFT_M
+            }
+        if not best:
+            return None
+    return min(best.values(), key=lambda path: abs(path[0]["wrist_roll"])) if best else None
+
+
+def _drift(a: Mapping[str, float], b: Mapping[str, float], x: float, y: float, jaw_offset: float) -> float:
+    """Écart horizontal à la verticale visée, pointe au milieu de deux postures."""
+    middle = {name: (a[name] + b[name]) / 2 for name in JOINT_NAMES}
+    tip, _ = forward(middle, jaw_offset=jaw_offset)
+    return math.hypot(tip[0] - x, tip[1] - y)
 
 
 def inverse(
@@ -190,8 +235,14 @@ def inverse(
                        jaw_offset=jaw_offset)[0]
 
 
+def jaw_offset_for(size: str | None) -> float:
+    """Centre de prise selon l'ouverture utilisée pour cette taille de cube."""
+    return OPEN_JAW_OFFSET_LARGE_M if size == "large" else OPEN_JAW_OFFSET_M
+
+
 def vertical_path(
     x: float, y: float, approach_z: float, target_z: float, *, yaw_deg: float | None = None,
+    jaw_offset: float | None = None,
 ) -> list[dict[str, float]]:
     """Prévalide et calcule les cibles du haut vers le bas, approche comprise."""
     check_workspace(x, y, approach_z)
@@ -201,5 +252,14 @@ def vertical_path(
     count = max(1, math.ceil((approach_z - target_z) / GRASP_STEP_M))
     points = [(x, y, approach_z + (target_z - approach_z) * i / count)
               for i in range(count + 1)]
+    offset = OPEN_JAW_OFFSET_M if jaw_offset is None else jaw_offset
+    try:
+        return _solve_path(points, yaw_deg=yaw_deg, max_tilt_deg=GRASP_MAX_TILT_DEG,
+                           jaw_offset=offset)
+    except KinematicsError:
+        pass
+    # Repli près de la base : inclinaison variable, points tous les 1 cm.
+    count = max(2, math.ceil((approach_z - target_z) / 0.01))
+    points = [(x, y, approach_z + (target_z - approach_z) * i / count) for i in range(count + 1)]
     return _solve_path(points, yaw_deg=yaw_deg, max_tilt_deg=GRASP_MAX_TILT_DEG,
-                       jaw_offset=OPEN_JAW_OFFSET_M)
+                       jaw_offset=offset, vary_tilt=True)

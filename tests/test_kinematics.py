@@ -222,3 +222,28 @@ def test_centre_des_doigts_au_niveau_de_la_face_superieure(mode_joints, x, y):
     assert np.linalg.norm(contact[:2] - [x, y]) < .001
     assert scene.objects[0].position.x == x
     assert scene.objects[0].position.y == y
+
+
+def test_large_cube_close_to_the_base_is_reached_with_a_varying_tilt():
+    # S2 seed 1, 17 décembre : grand cube à 19 cm de la base. Aucune inclinaison
+    # unique ne passe ; la descente redresse la pince en gardant l'aplomb.
+    import math
+
+    from config import settings
+    from robot.kinematics import _drift, forward, jaw_offset_for, vertical_path
+
+    offset = jaw_offset_for("large")
+    path = vertical_path(0.1734, -0.0811, settings.APPROACH_Z, settings.GRASP_Z_LARGE,
+                         yaw_deg=-0.2, jaw_offset=offset)
+    tip, rotation = forward(path[-1], jaw_offset=offset)
+    assert math.hypot(tip[0] - 0.1734, tip[1] + 0.0811) < 0.002
+    assert math.degrees(math.acos(-rotation[2, 2])) < 5
+    assert max(_drift(a, b, 0.1734, -0.0811, offset) for a, b in zip(path, path[1:])) <= 0.004
+
+
+def test_large_cubes_open_wider_than_small_ones():
+    from config import settings
+    from robot.kinematics import jaw_offset_for
+
+    assert settings.GRIPPER_OPEN_LARGE > settings.GRIPPER_OPEN
+    assert abs(jaw_offset_for("large")) > abs(jaw_offset_for("small"))

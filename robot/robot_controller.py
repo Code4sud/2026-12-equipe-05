@@ -27,13 +27,14 @@ from config.settings import (
     GRASP_Z_SMALL,
     GRIPPER_GRASP,
     GRIPPER_OPEN,
+    GRIPPER_OPEN_LARGE,
     GRIPPER_OPEN_TOLERANCE,
     MAX_PLAN_STEPS,
     OBSERVE_PAN_DEG,
     PLACE_Z,
     SAFE_POSE,
 )
-from robot.kinematics import vertical_path
+from robot.kinematics import jaw_offset_for, vertical_path
 from robot.robot_api import NotReadyError, SandboxClient, SandboxError
 from robot.safety import SafetyError, check_limits, check_workspace, emergency_stop
 
@@ -88,12 +89,12 @@ def _gripper(api: SandboxClient, value: float) -> Any:
     return api.move_gripper(gripper=value)
 
 
-def _open_if_needed(api: SandboxClient) -> Any:
+def _open_if_needed(api: SandboxClient, opening: float = GRIPPER_OPEN) -> Any:
     """Ouvre la pince, sauf si elle l'est déjà assez (≈ 7 s d'économie)."""
     angle = _read(api, "gripper_angle")
-    if angle is not None and angle >= GRIPPER_OPEN - GRIPPER_OPEN_TOLERANCE:
+    if angle is not None and angle >= opening - GRIPPER_OPEN_TOLERANCE:
         return {"gripper": angle, "skipped": True}
-    return _gripper(api, GRIPPER_OPEN)
+    return _gripper(api, opening)
 
 
 def _read(api: Any, name: str) -> Any:
@@ -163,13 +164,16 @@ def execute_pick(
             z = GRASP_Z_LARGE
         else:
             raise SafetyError(f"taille d'objet inconnue : {size!r} (small ou large)")
+    # Grand cube : ouverture plus large, et cible recentrée entre les doigts.
+    opening = GRIPPER_OPEN_LARGE if size == "large" else GRIPPER_OPEN
+    offset = jaw_offset_for(size)
     trace: List[Dict[str, Any]] = []
 
     def step(name: str, detail: str, action, *args) -> None:
         trace.append(_run(api, {"action": name, "detail": detail}, observer, action, *args))
 
     if settings.GRASP_MODE == "joints":
-        path = vertical_path(x, y, approach_z, z, yaw_deg=yaw_deg)
+        path = vertical_path(x, y, approach_z, z, yaw_deg=yaw_deg, jaw_offset=offset)
         retry_z = approach_z + (z - approach_z) * (len(path) - 2) / (len(path) - 1)
 
         def travel(name, height, segment):
@@ -189,7 +193,7 @@ def execute_pick(
         approach = descent = retry_up = retry_down = ascent = None
 
     travel("approach", approach_z, approach)
-    step("open", f"pince {GRIPPER_OPEN:.1f}°", _open_if_needed, api)
+    step("open", f"pince {opening:.1f}°", _open_if_needed, api, opening)
     travel("lower", z, descent)
     closure = None
 
@@ -203,7 +207,7 @@ def execute_pick(
         if failure is None:
             travel("lift", approach_z, ascent)
             break
-        step("open", f"pince {GRIPPER_OPEN:.1f}°", _gripper, api, GRIPPER_OPEN)
+        step("open", f"pince {opening:.1f}°", _gripper, api, opening)
         if attempt:
             travel("retract", approach_z, ascent)
             raise GraspFailedError(failure)

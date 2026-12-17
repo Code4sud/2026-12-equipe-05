@@ -50,7 +50,7 @@ from config.settings import (
     TOP_DOWN_MAX_RADIUS_M,
     TRAY_HALF_SIZE,
 )
-from robot.kinematics import forward, vertical_path
+from robot.kinematics import forward, jaw_offset_for, vertical_path
 from robot.safety import SafetyError, check_workspace
 
 PICK_ONLY_STEPS: tuple[PlanStep, ...] = (
@@ -214,7 +214,7 @@ def validate_plan(plan: Plan, scene: Scene) -> Plan:
         grasp = _waypoint(action, "saisie")
         _check_reach(
             grasp.position, f"cube hors de portée ({action.object_id})",
-            yaw_deg=objects[action.object_id].yaw_deg,
+            yaw_deg=objects[action.object_id].yaw_deg, size=objects[action.object_id].size,
         )
         if action.destination_id is not None:
             drop = _waypoint(action, "dépôt")
@@ -430,10 +430,11 @@ def _pick_action(obj: SceneObject) -> PlanAction:
         # La pince inclinée recule vers la base entre sa pointe et le haut
         # du cube. Avancer la pointe pour centrer les doigts à cette hauteur.
         try:
-            path = vertical_path(x, y, APPROACH_Z, grasp_z, yaw_deg=obj.yaw_deg)
+            path = vertical_path(x, y, APPROACH_Z, grasp_z, yaw_deg=obj.yaw_deg,
+                                 jaw_offset=jaw_offset_for(obj.size))
         except SafetyError as exc:
             raise ReachError(f"cube hors de portée ({obj.id}) : {exc}") from exc
-        _, rotation = forward(path[-1])
+        _, rotation = forward(path[-1], jaw_offset=jaw_offset_for(obj.size))
         direction = rotation[:, 2]
         avance = (obj.position.z - grasp_z) / -direction[2]
         x += float(avance * direction[0])
@@ -473,13 +474,14 @@ def _waypoint(action: PlanAction, label: str) -> Waypoint:
     raise PlanningError(f"{action.object_id} : point de passage « {label} » manquant")
 
 
-def _check_reach(point: Point, label: str, *, yaw_deg: float | None = None) -> None:
+def _check_reach(point: Point, label: str, *, yaw_deg: float | None = None, size: str | None = None) -> None:
     radius = math.hypot(point.x, point.y)
     if not radius <= TOP_DOWN_MAX_RADIUS_M:
         raise ReachError(f"{label} : {radius * 100:.1f} cm, max {TOP_DOWN_MAX_RADIUS_M * 100:g} cm")
     if settings.GRASP_MODE == "joints":
         try:
-            vertical_path(point.x, point.y, APPROACH_Z, point.z, yaw_deg=yaw_deg)
+            vertical_path(point.x, point.y, APPROACH_Z, point.z, yaw_deg=yaw_deg,
+                          jaw_offset=jaw_offset_for(size))
         except SafetyError as exc:
             raise ReachError(f"{label} : {exc}") from exc
 
