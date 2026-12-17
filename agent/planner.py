@@ -1,0 +1,461 @@
+"""Planificateur déterministe (issue #9).
+
+Reçoit l'objectif (``Instruction``) et la scène vue par la vision, choisit
+les objets et les plateaux, et produit un ``Plan``. Aucun appel au LLM ici :
+le modèle a déjà exprimé l'objectif, ce module décide quoi bouger et dans
+quel ordre.
+
+Les positions viennent toujours de la scène. Rien n'est écrit en dur : une
+autre seed de scénario donne un autre plan.
+
+``to_controller_steps`` traduit le plan dans le format de
+``robot.robot_controller.execute_plan``. Le plan vise avec le bout des
+mâchoires ; le contrôleur reçoit le point piloté, en arrière de ce bout.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from typing import Any
+
+from agent.models import (
+    PICK_AND_PLACE_STEPS,
+    DestinationSelector,
+    Instruction,
+    ObjectSelector,
+    Plan,
+    PlanAction,
+    PlanStep,
+    Platform,
+    Point,
+    Rule,
+    Scene,
+    SceneObject,
+    Waypoint,
+)
+from config.settings import (
+    APPROACH_Z,
+    DROP_SPACING,
+    GRASP_Z_LARGE,
+    GRASP_Z_SMALL,
+    LEFT_IS_POSITIVE_Y,
+    MAX_ATTEMPTS,
+    MAX_PLAN_STEPS,
+    PLACE_Z,
+    SAFE_POSE,
+    TIP_OFFSET_M,
+    TRAY_HALF_SIZE,
+)
+from robot.safety import SafetyError, check_workspace
+
+PICK_ONLY_STEPS: tuple[PlanStep, ...] = (
+    "approach_object",
+    "open_gripper",
+    "grasp_object",
+    "lift_object",
+    "verify_result",
+)
+
+_CONTROLLER_STEPS_PER_ACTION = 2
+
+# Décalages des dépôts autour du centre d'un plateau, en multiples de DROP_SPACING.
+_DROP_SLOTS = ((0, 0), (0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1))
+
+
+class PlanningError(ValueError):
+    """Le plan ne peut pas être construit ou ne passe pas la validation."""
+
+
+@dataclass(frozen=True)
+class _Move:
+    obj: SceneObject
+    tray: Platform | None
+
+
+# --- sélection ---------------------------------------------------------------
+
+
+def select_object(
+    selector: ObjectSelector,
+    scene: Scene,
+    exclude: set[str] | None = None,
+) -> list[SceneObject]:
+    """Objets désignés par le sélecteur, du plus à gauche au plus à droite.
+
+    ``quantity="one"`` renvoie exactement un objet ou lève ``PlanningError``.
+    """
+    exclude = exclude or set()
+    candidates = [
+        obj
+        for obj in scene.objects
+        if obj.id not in exclude and _matches(obj, selector)
+    ]
+    if selector.spatial is not None:
+        candidates = _apply_spatial(selector, candidates, scene)
+    candidates = _left_to_right(candidates)
+
+    if not candidates:
+        raise PlanningError(f"aucun objet ne correspond à {_describe(selector)}")
+    if selector.quantity == "one" and len(candidates) > 1:
+        ids = ", ".join(obj.id for obj in candidates)
+        raise PlanningError(f"{_describe(selector)} est ambigu : {ids}")
+    return candidates
+
+
+def select_platform(
+    destination: DestinationSelector,
+    scene: Scene,
+    obj: SceneObject | None = None,
+) -> Platform:
+    """Plateau désigné : par couleur, par la couleur de l'objet, ou par côté."""
+    if destination.relative_position is not None:
+        trays = _left_to_right(list(scene.platforms))
+        if not trays:
+            raise PlanningError("aucun plateau dans la scène")
+        return trays[0] if destination.relative_position == "left" else trays[-1]
+
+    if destination.same_color_as_object:
+        if obj is None or obj.color is None:
+            raise PlanningError("la couleur de l'objet est inconnue")
+        color = obj.color
+    else:
+        color = destination.color
+
+    trays = [tray for tray in scene.platforms if tray.color == color]
+    if not trays:
+        raise PlanningError(f"aucun plateau {color}")
+    if len(trays) > 1:
+        raise PlanningError(f"plusieurs plateaux {color} : {[t.id for t in trays]}")
+    return trays[0]
+
+
+# --- plan --------------------------------------------------------------------
+
+
+def build_plan(instruction: Instruction, scene: Scene) -> Plan:
+    """Construit le plan d'une consigne sur la scène courante."""
+    if instruction.clarification_needed:
+        raise PlanningError(
+            f"précision attendue avant toute action : {instruction.clarification_needed}"
+        )
+
+    if instruction.action == "pick_object":
+        assert instruction.object is not None
+        [obj] = select_object(instruction.object.model_copy(update={"quantity": "one"}), scene)
+        _require_visible(obj)
+        plan = Plan(actions=[_pick_action(obj)])
+    elif instruction.action == "move_object":
+        assert instruction.object is not None and instruction.destination is not None
+        moves = [
+            _Move(obj, select_platform(instruction.destination, scene, obj))
+            for obj in select_object(instruction.object, scene)
+        ]
+        plan = _plan_from_moves(moves, scene, skip_placed=False)
+    else:
+        moves = _sort_moves(instruction.rules, instruction.exceptions, scene)
+        plan = _plan_from_moves(moves, scene, skip_placed=True)
+
+    validate_plan(plan, scene)
+    return plan
+
+
+def validate_plan(plan: Plan, scene: Scene) -> Plan:
+    """Refuse un plan qui vise un objet absent ou une cible hors volume."""
+    object_ids = {obj.id for obj in scene.objects}
+    tray_ids = {tray.id for tray in scene.platforms}
+    moved: set[str] = set()
+
+    for action in plan.actions:
+        if action.object_id not in object_ids:
+            raise PlanningError(f"objet absent de la scène : {action.object_id}")
+        if action.object_id in moved:
+            raise PlanningError(f"objet déplacé deux fois : {action.object_id}")
+        moved.add(action.object_id)
+        if action.destination_id is not None and action.destination_id not in tray_ids:
+            raise PlanningError(f"plateau absent de la scène : {action.destination_id}")
+        for waypoint in action.waypoints:
+            p = waypoint.position
+            try:
+                check_workspace(p.x, p.y, p.z)
+                if waypoint.label != "repli":  # déjà un point piloté
+                    check_workspace(*_driven_point(p.x, p.y), p.z)
+            except SafetyError as exc:
+                raise PlanningError(f"{action.object_id}, {waypoint.label} : {exc}") from exc
+
+    steps = len(plan.actions) * _CONTROLLER_STEPS_PER_ACTION
+    if steps > MAX_PLAN_STEPS:
+        raise PlanningError(f"plan trop long : {steps} étapes, maximum {MAX_PLAN_STEPS}")
+    return plan
+
+
+def replan(instruction: Instruction, scene: Scene, attempt: int) -> Plan:
+    """Recalcule le plan sur une nouvelle observation après un échec.
+
+    ``attempt`` compte les tentatives déjà faites. Les objets déjà bien
+    rangés sont sautés par ``build_plan``.
+    """
+    if attempt >= MAX_ATTEMPTS:
+        raise PlanningError(f"abandon après {attempt} tentatives")
+    return build_plan(instruction, scene)
+
+
+def to_controller_steps(plan: Plan, scene: Scene) -> list[dict[str, Any]]:
+    """Étapes ``pick`` / ``place`` attendues par ``execute_plan`` du contrôleur."""
+    objects = {obj.id: obj for obj in scene.objects}
+    steps: list[dict[str, Any]] = []
+    for action in plan.actions:
+        grasp = _waypoint(action, "saisie")
+        x, y = _driven_point(grasp.position.x, grasp.position.y)
+        steps.append(
+            {
+                "type": "pick",
+                "x": x,
+                "y": y,
+                "z": grasp.position.z,
+                "size": objects[action.object_id].size or "small",
+            }
+        )
+        if action.destination_id is not None:
+            drop = _waypoint(action, "dépôt")
+            x, y = _driven_point(drop.position.x, drop.position.y)
+            steps.append(
+                {
+                    "type": "place",
+                    "x": x,
+                    "y": y,
+                    "z": drop.position.z,
+                }
+            )
+    return steps
+
+
+# --- interne ------------------------------------------------------------------
+
+
+def _matches(obj: SceneObject, selector: ObjectSelector) -> bool:
+    if obj.type != selector.type:
+        return False
+    if selector.color is not None and obj.color != selector.color:
+        return False
+    if selector.size is not None and obj.size != selector.size:
+        return False
+    return True
+
+
+def _apply_spatial(
+    selector: ObjectSelector,
+    candidates: list[SceneObject],
+    scene: Scene,
+) -> list[SceneObject]:
+    spatial = selector.spatial
+    assert spatial is not None
+    located = [_require_position(obj) for obj in candidates]
+    if not located:
+        return []
+
+    if spatial.relation in ("leftmost", "first"):
+        return [_left_to_right(located)[0]]
+    if spatial.relation in ("rightmost", "last"):
+        return [_left_to_right(located)[-1]]
+
+    assert spatial.reference is not None
+    reference_selector = spatial.reference.model_copy(update={"quantity": "one"})
+    [reference] = select_object(reference_selector, scene)
+    _require_position(reference)
+    located = [obj for obj in located if obj.id != reference.id]
+
+    if spatial.relation == "closest_to":
+        if not located:
+            return []
+        return [min(located, key=lambda obj: _distance(obj, reference))]
+
+    if spatial.relation == "left_of":
+        side = [obj for obj in located if _lateral(obj) > _lateral(reference)]
+    else:
+        side = [obj for obj in located if _lateral(obj) < _lateral(reference)]
+    side.sort(key=lambda obj: abs(_lateral(obj) - _lateral(reference)))
+    rank = spatial.rank or 1
+    if len(side) < rank:
+        raise PlanningError(
+            f"seulement {len(side)} objet(s) du bon côté de {reference.id}, rang {rank} demandé"
+        )
+    return [side[rank - 1]]
+
+
+def _sort_moves(
+    rules: list[Rule],
+    exceptions: list[Rule],
+    scene: Scene,
+) -> list[_Move]:
+    moves: list[_Move] = []
+    taken: set[str] = set()
+
+    for rule in exceptions:
+        selector = rule.object
+        for obj in select_object(selector, scene, exclude=taken):
+            moves.append(_Move(obj, select_platform(rule.destination, scene, obj)))
+            taken.add(obj.id)
+
+    for rule in rules:
+        selector = rule.object.model_copy(update={"quantity": "all"})
+        try:
+            objects = select_object(selector, scene, exclude=taken)
+        except PlanningError:
+            continue
+        for obj in objects:
+            moves.append(_Move(obj, select_platform(rule.destination, scene, obj)))
+            taken.add(obj.id)
+
+    if not moves:
+        raise PlanningError("aucun objet ne correspond aux règles de rangement")
+    return moves
+
+
+def _plan_from_moves(moves: list[_Move], scene: Scene, skip_placed: bool) -> Plan:
+    todo = []
+    for move in moves:
+        assert move.tray is not None
+        if skip_placed and _is_on(move.obj, move.tray):
+            continue
+        todo.append(move)
+    if not todo:
+        raise PlanningError("la scène est déjà rangée, aucune action nécessaire")
+    for move in todo:
+        _require_visible(move.obj)
+        _require_visible(move.tray)
+
+    moving = {move.obj.id for move in todo}
+    occupied: dict[str, list[tuple[float, float]]] = {}
+    for tray in scene.platforms:
+        occupied[tray.id] = [
+            _xy(obj)
+            for obj in scene.objects
+            if obj.id not in moving and _is_on(obj, tray)
+        ]
+
+    actions = []
+    for move in todo:
+        drop = _drop_point(move.tray, occupied[move.tray.id])
+        occupied[move.tray.id].append(drop)
+        actions.append(_move_action(move.obj, move.tray, drop))
+    return Plan(actions=actions)
+
+
+def _drop_point(tray: Platform, occupied: list[tuple[float, float]]) -> tuple[float, float]:
+    """Premier emplacement libre du plateau, en partant du centre."""
+    tx, ty = _xy(tray)
+    for dx, dy in _DROP_SLOTS:
+        x, y = tx + dx * DROP_SPACING, ty + dy * DROP_SPACING
+        if all(math.hypot(x - ox, y - oy) >= DROP_SPACING * 0.9 for ox, oy in occupied):
+            return x, y
+    raise PlanningError(f"{tray.id} est plein : plus d'emplacement libre")
+
+
+def _pick_action(obj: SceneObject) -> PlanAction:
+    x, y = _xy(obj)
+    grasp_z = _grasp_z(obj)
+    return PlanAction(
+        object_id=obj.id,
+        steps=list(PICK_ONLY_STEPS),
+        waypoints=[
+            Waypoint(label=f"au-dessus de {obj.id}", position=Point(x=x, y=y, z=APPROACH_Z), gripper="open"),
+            Waypoint(label="saisie", position=Point(x=x, y=y, z=grasp_z), gripper="closed"),
+            Waypoint(label="remontée", position=Point(x=x, y=y, z=APPROACH_Z), gripper="closed"),
+        ],
+    )
+
+
+def _move_action(obj: SceneObject, tray: Platform, drop: tuple[float, float]) -> PlanAction:
+    pick = _pick_action(obj)
+    tx, ty = drop
+    sx, sy, sz = SAFE_POSE
+    return PlanAction(
+        object_id=obj.id,
+        destination_id=tray.id,
+        steps=list(PICK_AND_PLACE_STEPS),
+        waypoints=[
+            *pick.waypoints,
+            Waypoint(label=f"au-dessus de {tray.id}", position=Point(x=tx, y=ty, z=APPROACH_Z), gripper="closed"),
+            Waypoint(label="dépôt", position=Point(x=tx, y=ty, z=PLACE_Z), gripper="open"),
+            Waypoint(label="repli", position=Point(x=sx, y=sy, z=sz), gripper="open"),
+        ],
+    )
+
+
+def _waypoint(action: PlanAction, label: str) -> Waypoint:
+    for waypoint in action.waypoints:
+        if waypoint.label == label:
+            return waypoint
+    raise PlanningError(f"{action.object_id} : point de passage « {label} » manquant")
+
+
+def _driven_point(x: float, y: float) -> tuple[float, float]:
+    """Point à envoyer au bras pour que le bout des mâchoires arrive en (x, y).
+
+    Le bout est ``TIP_OFFSET_M`` plus loin de la base que le point piloté, dans
+    la direction du bras : même modèle que ``vision.calibration.fit_calibration``.
+    """
+    reach = math.hypot(x, y)
+    if reach <= TIP_OFFSET_M:
+        raise SafetyError(f"cible trop proche de la base : {reach * 100:.1f} cm")
+    scale = 1 - TIP_OFFSET_M / reach
+    return x * scale, y * scale
+
+
+def _grasp_z(obj: SceneObject) -> float:
+    return GRASP_Z_LARGE if obj.size == "large" else GRASP_Z_SMALL
+
+
+def _require_position(item: SceneObject | Platform) -> SceneObject | Platform:
+    if item.position is None:
+        raise PlanningError(f"{item.id} n'a pas de position : calibration manquante")
+    return item
+
+
+def _require_visible(item: SceneObject | Platform) -> None:
+    """Refuse de viser un centre calculé sur un objet en partie caché."""
+    if item.partial:
+        raise PlanningError(f"{item.id} est en partie caché : dégager la vue puis observer à nouveau")
+
+
+def _xy(item: SceneObject | Platform) -> tuple[float, float]:
+    if item.position is None:
+        raise PlanningError(f"{item.id} n'a pas de position : calibration manquante")
+    return item.position.x, item.position.y
+
+
+def _lateral(item: SceneObject | Platform) -> float:
+    """Plus la valeur est grande, plus l'objet est à gauche."""
+    _, y = _xy(item)
+    return y if LEFT_IS_POSITIVE_Y else -y
+
+
+def _left_to_right(items: list) -> list:
+    return sorted((_require_position(item) for item in items), key=_lateral, reverse=True)
+
+
+def _distance(a: SceneObject, b: SceneObject) -> float:
+    ax, ay = _xy(a)
+    bx, by = _xy(b)
+    return math.hypot(ax - bx, ay - by)
+
+
+def _is_on(obj: SceneObject, tray: Platform) -> bool:
+    """Objet posé sur ce plateau : d'après la vision si elle l'a vu, sinon par distance."""
+    if obj.on_tray is not None:
+        return obj.on_tray == tray.id
+    if obj.position is None or tray.position is None:
+        return False
+    ox, oy = _xy(obj)
+    tx, ty = _xy(tray)
+    return abs(ox - tx) <= TRAY_HALF_SIZE and abs(oy - ty) <= TRAY_HALF_SIZE
+
+
+def _describe(selector: ObjectSelector) -> str:
+    parts = [selector.type]
+    if selector.size:
+        parts.append(selector.size)
+    if selector.color:
+        parts.append(selector.color)
+    return " ".join(parts)

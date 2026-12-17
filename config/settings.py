@@ -4,7 +4,9 @@ Toutes les valeurs viennent de l'environnement quand elles existent,
 jamais d'une adresse en dur dans le code métier.
 """
 
+import json
 import os
+from pathlib import Path
 
 # --- Sandbox ---------------------------------------------------------------
 
@@ -95,3 +97,42 @@ GRIPPER_GRASP = float(os.environ.get("GRIPPER_GRASP", "20.0"))
 
 # Nombre maximal d'étapes acceptées par execute_plan().
 MAX_PLAN_STEPS = int(os.environ.get("MAX_PLAN_STEPS", "16"))
+
+# --- Planificateur (issue #9) ------------------------------------------------
+
+# Repère ROS base_link : +x devant le robot, +y à sa gauche. Si la caméra et
+# le jury lisent la scène dans l'autre sens, passer LEFT_IS_POSITIVE_Y=0.
+LEFT_IS_POSITIVE_Y = os.environ.get("LEFT_IS_POSITIVE_Y", "1") != "0"
+
+# Un objet dont le centre est à moins de cette distance horizontale du
+# centre d'un plateau est considéré posé dessus (mètres). Mesuré : 101 px de
+# côté à 1,007 m, soit 5,3 cm de demi-côté. Ne sert que si la vision n'a pas
+# déjà rempli ``on_tray``.
+TRAY_HALF_SIZE = float(os.environ.get("TRAY_HALF_SIZE", "0.053"))
+
+# Écart entre deux cubes déposés sur un même plateau (mètres). Doit rester
+# inférieur à TRAY_HALF_SIZE pour que les dépôts décalés restent sur le plateau.
+DROP_SPACING = float(os.environ.get("DROP_SPACING", "0.03"))
+
+# Distance entre le point piloté par /move/pose/manipulator et le bout des
+# mâchoires, dans la direction du bras (mètres). Mesurée par la calibration,
+# donc lue dans config/calibration.json.
+_CALIBRATION = json.loads((Path(__file__).parent / "calibration.json").read_text(encoding="utf-8"))
+TIP_OFFSET_M = float(os.environ.get("TIP_OFFSET_M", _CALIBRATION["tip_offset_m"]))
+
+# Nombre maximal de replanifications après un échec, pour une même consigne.
+MAX_ATTEMPTS = int(os.environ.get("MAX_ATTEMPTS", "3"))
+
+# --- Oreus (issue #8) -------------------------------------------------------
+# Hôte de l'API (https://app.oreus.ai). Le chemin
+# /api/v1/external/inference/chat/completions est ajouté par l'adaptateur.
+# Clé de modèle, pas clé d'agent : seule la clé de modèle accepte tools.
+# Aucun secret dans le code ni dans le dépôt. Sans ces réglages, l'agent
+# fonctionne avec son parseur local, sans appel réseau.
+
+OREUS_BASE_URL = os.environ.get("OREUS_BASE_URL", "")
+OREUS_API_KEY = os.environ.get("OREUS_API_KEY", "")
+OREUS_MODEL = os.environ.get("OREUS_MODEL", "")
+
+# Délai d'attente d'une réponse du service du modèle, en secondes.
+OREUS_HTTP_TIMEOUT = float(os.environ.get("OREUS_HTTP_TIMEOUT", "30.0"))

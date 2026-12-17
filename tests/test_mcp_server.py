@@ -1,0 +1,100 @@
+import json
+
+from starlette.testclient import TestClient
+
+from agent.agent import Agent
+from agent.mcp_server import http_app
+from agent.models import Scene
+from agent.perception import AlwaysSuccessVerifier, StaticSceneObserver
+
+
+class FakeRobot:
+    def __init__(self):
+        self.moves = []
+
+    def move_pose(self, x, y, z, wait=True):
+        self.moves.append((x, y, z))
+
+    def move_gripper(self, gripper, wait=True):
+        self.moves.append(("gripper", gripper))
+
+    def stop(self):
+        self.moves.append("stop")
+
+
+SCENE = Scene.model_validate(
+    {
+        "objects": [
+            {
+                "id": "cube_blue",
+                "type": "cube",
+                "color": "blue",
+                "size": "small",
+                "position": {"x": 0.20, "y": 0.0, "z": 0.0},
+            }
+        ],
+        "platforms": [{"id": "tray_blue", "color": "blue", "position": {"x": 0.30, "y": 0.15}}],
+    }
+)
+
+TOKEN = "secret-de-test"
+HEADERS = {
+    "Authorization": f"Bearer {TOKEN}",
+    "Accept": "application/json, text/event-stream",
+    "Content-Type": "application/json",
+}
+
+
+def _app():
+    agent = Agent(api=FakeRobot(), observer=StaticSceneObserver(SCENE), verifier=AlwaysSuccessVerifier())
+    return http_app(agent, TOKEN)
+
+
+def _rpc(client, method, params, request_id=1):
+    response = client.post(
+        "/mcp",
+        headers=HEADERS,
+        json={"jsonrpc": "2.0", "id": request_id, "method": method, "params": params},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_missing_token_is_refused():
+    with TestClient(_app()) as client:
+        response = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    assert response.status_code == 401
+
+
+def test_tools_are_listed_and_move_robot_runs_the_plan():
+    with TestClient(_app()) as client:
+        _rpc(
+            client,
+            "initialize",
+            {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
+        )
+        listed = _rpc(client, "tools/list", {}, request_id=2)
+        names = sorted(tool["name"] for tool in listed["result"]["tools"])
+        assert names == [
+            "ask_clarification",
+            "control_gripper",
+            "detect_objects",
+            "move_robot",
+            "observe_scene",
+            "verify_result",
+        ]
+
+        called = _rpc(
+            client,
+            "tools/call",
+            {"name": "move_robot", "arguments": {"phrase": "Dépose le cube bleu sur le plateau bleu."}},
+            request_id=3,
+        )
+
+    payload = json.loads(called["result"]["content"][0]["text"])
+    assert payload["executed"] == 2
+    assert called["result"]["isError"] is False
