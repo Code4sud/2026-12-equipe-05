@@ -29,9 +29,10 @@ Les commandes et les vérifications sont simulées, sans appel au robot. Les flu
 
 ## Caméras
 
-`cameras.js` affiche en direct la caméra du dessus et celle de la pince, à partir des routes de `robot/robot_api.py` et de l'adresse de `config/settings.py`. Il faut être sur le Tailscale de l'équipe.
+`cameras.js` affiche en direct la caméra du dessus et celle de la pince, à partir des routes de `robot/robot_api.py`. Il faut être sur le Tailscale de l'équipe.
 
-- Autre sandbox : `?sandbox=http://hote:port`
+- Adresse de la sandbox : copier `interface/config.example.js` en `interface/config.local.js` (ignoré par git) et y renseigner `window.SANDBOX_API_URL`. Sans ce fichier, la case « Direct » est désactivée et « Sandbox non configurée » s'affiche.
+- Autre sandbox, ou sans fichier local (GitHub Pages) : `?sandbox=http://hote:port`, prioritaire sur le fichier.
 - Cadence : `?cam_ms=500` (délai minimal entre deux images d'une même caméra)
 - La pastille « Sandbox » de la barre du haut suit la réussite des images.
 - Sur GitHub Pages (HTTPS), le navigateur bloque les images de la sandbox, qui est en HTTP. Sur le poste de démo, dans Chrome : cadenas → Paramètres du site → Contenu non sécurisé → Autoriser, puis recharger. En local (`http://127.0.0.1`), rien à faire.
