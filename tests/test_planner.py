@@ -1,3 +1,7 @@
+import json
+import math
+from pathlib import Path
+
 import pytest
 
 from agent.models import (
@@ -14,6 +18,7 @@ from agent.models import (
 )
 from agent.planner import (
     PlanningError,
+    _driven_point,
     build_plan,
     replan,
     select_object,
@@ -21,8 +26,19 @@ from agent.planner import (
     to_controller_steps,
     validate_plan,
 )
-from config.settings import GRASP_Z_LARGE, GRASP_Z_SMALL, MAX_ATTEMPTS, PLACE_Z, TRAY_HALF_SIZE
+from config.settings import (
+    GRASP_Z_LARGE,
+    GRASP_Z_SMALL,
+    MAX_ATTEMPTS,
+    PLACE_Z,
+    SAFE_POSE,
+    TIP_OFFSET_M,
+    TRAY_HALF_SIZE,
+)
 from robot.robot_controller import execute_plan
+from vision.calibration import load_calibration, pixel_to_robot_at_height
+
+POINTS = Path(__file__).parent / "fixtures" / "calibration" / "points.json"
 
 
 def cube(id, color, size="small", x=0.2, y=0.0):
@@ -33,6 +49,12 @@ def cube(id, color, size="small", x=0.2, y=0.0):
         "size": size,
         "position": {"x": x, "y": y, "z": 0.0},
     }
+
+
+def driven(x, y):
+    """Point piloté attendu pour un bout de mâchoires en (x, y)."""
+    reach = math.hypot(x, y)
+    return x - TIP_OFFSET_M * x / reach, y - TIP_OFFSET_M * y / reach
 
 
 def tray(id, color, x=0.25, y=0.0):
@@ -53,9 +75,9 @@ S1 = Scene.model_validate(
 S2 = Scene.model_validate(
     {
         "objects": [
-            cube("y_large", "yellow", "large", x=0.15, y=0.05),
-            cube("y_small", "yellow", "small", x=0.15, y=-0.05),
-            cube("b_large", "blue", "large", x=0.15, y=0.12),
+            cube("y_large", "yellow", "large", x=0.20, y=0.05),
+            cube("y_small", "yellow", "small", x=0.20, y=-0.05),
+            cube("b_large", "blue", "large", x=0.20, y=0.12),
         ],
         "platforms": [
             tray("t_red", "red", x=0.28, y=0.15),
@@ -205,9 +227,9 @@ def test_s3_sort_skips_a_cube_already_on_its_tray():
     scene = Scene.model_validate(
         {
             "objects": [
-                cube("r1", "red", x=0.15, y=0.10),
+                cube("r1", "red", x=0.20, y=0.10),
                 cube("b_done", "blue", x=0.28, y=0.0),
-                cube("b2", "blue", x=0.15, y=-0.10),
+                cube("b2", "blue", x=0.20, y=-0.10),
             ],
             "platforms": [
                 tray("t_red", "red", x=0.28, y=0.15),
@@ -232,9 +254,9 @@ def test_s4_sorts_by_size_not_by_cube_color():
     scene = Scene.model_validate(
         {
             "objects": [
-                cube("l_yellow", "yellow", "large", x=0.15, y=0.10),
-                cube("s_red", "red", "small", x=0.15, y=0.0),
-                cube("l_blue", "blue", "large", x=0.15, y=-0.10),
+                cube("l_yellow", "yellow", "large", x=0.20, y=0.10),
+                cube("s_red", "red", "small", x=0.20, y=0.0),
+                cube("l_blue", "blue", "large", x=0.20, y=-0.10),
             ],
             "platforms": [
                 tray("t_red", "red", x=0.28, y=0.10),
@@ -263,9 +285,9 @@ def test_s7_exception_is_removed_from_the_general_rule():
     scene = Scene.model_validate(
         {
             "objects": [
-                cube("b_left", "blue", x=0.15, y=0.10),
-                cube("b_right", "blue", x=0.15, y=-0.12),
-                cube("r_small", "red", x=0.15, y=0.0),
+                cube("b_left", "blue", x=0.20, y=0.10),
+                cube("b_right", "blue", x=0.20, y=-0.12),
+                cube("r_small", "red", x=0.20, y=0.0),
                 cube("r_large", "red", "large", x=0.12, y=0.05),
             ],
             "platforms": [
@@ -314,9 +336,9 @@ def test_s5_pick_only_has_no_destination():
     [action] = plan.actions
     assert action.destination_id is None
     assert "move_to_destination" not in action.steps
-    assert to_controller_steps(plan, scene) == [
-        {"type": "pick", "x": 0.2, "y": 0.05, "z": GRASP_Z_SMALL, "size": "small"}
-    ]
+    [step] = to_controller_steps(plan, scene)
+    assert (step["type"], step["z"], step["size"]) == ("pick", GRASP_Z_SMALL, "small")
+    assert (step["x"], step["y"]) == pytest.approx(driven(0.2, 0.05))
 
 
 def test_clarification_blocks_the_plan():
@@ -387,15 +409,62 @@ def test_plan_on_unknown_object_is_refused():
         validate_plan(plan, S1)
 
 
-def test_controller_steps_follow_the_plan():
+def test_controller_steps_aim_with_the_jaw_tips():
     plan = build_plan(
         instruction(action="move_object", object={"color": "blue"}, destination={"color": "blue"}),
         S1,
     )
-    assert to_controller_steps(plan, S1) == [
-        {"type": "pick", "x": 0.2, "y": 0.0, "z": GRASP_Z_SMALL, "size": "small"},
-        {"type": "place", "x": 0.30, "y": 0.15, "z": PLACE_Z},
-    ]
+    pick, place = to_controller_steps(plan, S1)
+    assert (pick["type"], pick["z"], pick["size"]) == ("pick", GRASP_Z_SMALL, "small")
+    assert (place["type"], place["z"]) == ("place", PLACE_Z)
+    assert (pick["x"], pick["y"]) == pytest.approx((0.2 - TIP_OFFSET_M, 0.0))
+    assert (place["x"], place["y"]) == pytest.approx(driven(0.30, 0.15))
+    # Le point piloté est en arrière du dépôt, à la distance calibrée.
+    assert math.hypot(0.30 - place["x"], 0.15 - place["y"]) == pytest.approx(TIP_OFFSET_M)
+
+
+def test_tip_offset_matches_the_recorded_poses():
+    """Pixel du bout des mâchoires → point piloté : on retrouve la pose de /state/robot."""
+    calibration = load_calibration()
+    for p in json.loads(POINTS.read_text(encoding="utf-8"))["points"]:
+        x, y, _ = pixel_to_robot_at_height(*p["tip_pixel"], p["pose"][2], calibration)
+        assert math.dist(_driven_point(x, y), p["pose"][:2]) < 0.02
+
+
+def test_target_too_close_to_the_base_is_refused_before_moving():
+    scene = Scene.model_validate({"objects": [cube("b", "blue", x=0.10, y=0.0)]})
+    with pytest.raises(PlanningError, match="trop proche"):
+        build_plan(instruction(action="pick_object", object={"color": "blue"}), scene)
+
+
+@pytest.mark.parametrize("hidden", ["object", "tray"])
+def test_partly_hidden_target_is_refused(hidden):
+    scene = S1.model_copy(deep=True)
+    item = scene.objects[1] if hidden == "object" else scene.platforms[0]
+    item.partial = True
+    with pytest.raises(PlanningError, match="en partie caché"):
+        build_plan(
+            instruction(action="move_object", object={"color": "blue"}, destination={"color": "blue"}),
+            scene,
+        )
+
+
+def test_on_tray_from_vision_wins_over_the_distance():
+    # Cube au bord du plateau : la distance dirait non, la vision l'a vu dessus.
+    scene = Scene.model_validate(
+        {
+            "objects": [{**cube("b", "blue", x=0.28, y=0.06), "on_tray": "t_blue"}],
+            "platforms": [tray("t_blue", "blue", x=0.28, y=0.0)],
+        }
+    )
+    sort = instruction(
+        action="sort_objects",
+        rules=[{"object": {"quantity": "all"}, "destination": {"same_color_as_object": True}}],
+    )
+    with pytest.raises(PlanningError, match="déjà rangée"):
+        build_plan(sort, scene)
+    scene.objects[0].on_tray = None
+    assert build_plan(sort, scene).actions
 
 
 class RecordingApi:
@@ -418,7 +487,9 @@ def test_controller_moves_through_the_plan_waypoints():
     )
     api = RecordingApi()
     execute_plan(api, to_controller_steps(plan, S1))
-    expected = [(w.position.x, w.position.y, w.position.z) for w in plan.actions[0].waypoints]
+    *tips, retreat = [(w.position.x, w.position.y, w.position.z) for w in plan.actions[0].waypoints]
+    assert retreat == SAFE_POSE  # déjà un point piloté, envoyé tel quel
+    expected = [(*driven(x, y), z) for x, y, z in tips] + [retreat]
     assert [c for pose in api.poses for c in pose] == pytest.approx([c for pose in expected for c in pose])
 
 

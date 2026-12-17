@@ -9,7 +9,8 @@ Les positions viennent toujours de la scène. Rien n'est écrit en dur : une
 autre seed de scénario donne un autre plan.
 
 ``to_controller_steps`` traduit le plan dans le format de
-``robot.robot_controller.execute_plan``.
+``robot.robot_controller.execute_plan``. Le plan vise avec le bout des
+mâchoires ; le contrôleur reçoit le point piloté, en arrière de ce bout.
 """
 
 from __future__ import annotations
@@ -43,6 +44,7 @@ from config.settings import (
     MAX_PLAN_STEPS,
     PLACE_Z,
     SAFE_POSE,
+    TIP_OFFSET_M,
     TRAY_HALF_SIZE,
 )
 from robot.safety import SafetyError, check_workspace
@@ -141,6 +143,7 @@ def build_plan(instruction: Instruction, scene: Scene) -> Plan:
     if instruction.action == "pick_object":
         assert instruction.object is not None
         [obj] = select_object(instruction.object.model_copy(update={"quantity": "one"}), scene)
+        _require_visible(obj)
         plan = Plan(actions=[_pick_action(obj)])
     elif instruction.action == "move_object":
         assert instruction.object is not None and instruction.destination is not None
@@ -175,6 +178,8 @@ def validate_plan(plan: Plan, scene: Scene) -> Plan:
             p = waypoint.position
             try:
                 check_workspace(p.x, p.y, p.z)
+                if waypoint.label != "repli":  # déjà un point piloté
+                    check_workspace(*_driven_point(p.x, p.y), p.z)
             except SafetyError as exc:
                 raise PlanningError(f"{action.object_id}, {waypoint.label} : {exc}") from exc
 
@@ -201,22 +206,24 @@ def to_controller_steps(plan: Plan, scene: Scene) -> list[dict[str, Any]]:
     steps: list[dict[str, Any]] = []
     for action in plan.actions:
         grasp = _waypoint(action, "saisie")
+        x, y = _driven_point(grasp.position.x, grasp.position.y)
         steps.append(
             {
                 "type": "pick",
-                "x": grasp.position.x,
-                "y": grasp.position.y,
+                "x": x,
+                "y": y,
                 "z": grasp.position.z,
                 "size": objects[action.object_id].size or "small",
             }
         )
         if action.destination_id is not None:
             drop = _waypoint(action, "dépôt")
+            x, y = _driven_point(drop.position.x, drop.position.y)
             steps.append(
                 {
                     "type": "place",
-                    "x": drop.position.x,
-                    "y": drop.position.y,
+                    "x": x,
+                    "y": y,
                     "z": drop.position.z,
                 }
             )
@@ -314,6 +321,9 @@ def _plan_from_moves(moves: list[_Move], scene: Scene, skip_placed: bool) -> Pla
         todo.append(move)
     if not todo:
         raise PlanningError("la scène est déjà rangée, aucune action nécessaire")
+    for move in todo:
+        _require_visible(move.obj)
+        _require_visible(move.tray)
 
     moving = {move.obj.id for move in todo}
     occupied: dict[str, list[tuple[float, float]]] = {}
@@ -380,6 +390,19 @@ def _waypoint(action: PlanAction, label: str) -> Waypoint:
     raise PlanningError(f"{action.object_id} : point de passage « {label} » manquant")
 
 
+def _driven_point(x: float, y: float) -> tuple[float, float]:
+    """Point à envoyer au bras pour que le bout des mâchoires arrive en (x, y).
+
+    Le bout est ``TIP_OFFSET_M`` plus loin de la base que le point piloté, dans
+    la direction du bras : même modèle que ``vision.calibration.fit_calibration``.
+    """
+    reach = math.hypot(x, y)
+    if reach <= TIP_OFFSET_M:
+        raise SafetyError(f"cible trop proche de la base : {reach * 100:.1f} cm")
+    scale = 1 - TIP_OFFSET_M / reach
+    return x * scale, y * scale
+
+
 def _grasp_z(obj: SceneObject) -> float:
     return GRASP_Z_LARGE if obj.size == "large" else GRASP_Z_SMALL
 
@@ -388,6 +411,12 @@ def _require_position(item: SceneObject | Platform) -> SceneObject | Platform:
     if item.position is None:
         raise PlanningError(f"{item.id} n'a pas de position : calibration manquante")
     return item
+
+
+def _require_visible(item: SceneObject | Platform) -> None:
+    """Refuse de viser un centre calculé sur un objet en partie caché."""
+    if item.partial:
+        raise PlanningError(f"{item.id} est en partie caché : dégager la vue puis observer à nouveau")
 
 
 def _xy(item: SceneObject | Platform) -> tuple[float, float]:
@@ -413,6 +442,9 @@ def _distance(a: SceneObject, b: SceneObject) -> float:
 
 
 def _is_on(obj: SceneObject, tray: Platform) -> bool:
+    """Objet posé sur ce plateau : d'après la vision si elle l'a vu, sinon par distance."""
+    if obj.on_tray is not None:
+        return obj.on_tray == tray.id
     if obj.position is None or tray.position is None:
         return False
     ox, oy = _xy(obj)
