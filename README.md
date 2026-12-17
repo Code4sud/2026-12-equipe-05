@@ -157,7 +157,7 @@ Les identifiants (`cube_blue_1`, `platform_red_1`…) sont numérotés de gauche
 
 Des cubes collés de même couleur sont séparés : la profondeur distingue petits et grands, puis la surface donne leur nombre. Vérifié sur des images synthétiques, avec un écart de 0 à 5 mm. Sans image de profondeur, un petit cube collé à un grand n'est pas reconnu.
 
-**Dégager le bras avant d'observer** : il cache des cubes et des bords de plateau. Ce qui reste visible est marqué `partial`. L'agent le fait après chaque dépôt et chaque échec de mouvement (`clear_view` : `SAFE_POSE`, puis base tournée de `OBSERVE_PAN_DEG`), jamais avant la première photo, car S9 interdit tout mouvement avant la réponse. Cette pose n'a pas encore été confirmée sur la sandbox.
+**Dégager le bras avant d'observer** : il cache des cubes et des bords de plateau. Ce qui reste visible est marqué `partial`. L'agent le fait après chaque dépôt et chaque échec de mouvement (`clear_view` : `SAFE_POSE`, puis base tournée de `OBSERVE_PAN_DEG`), jamais avant la première photo, car S9 interdit tout mouvement avant la réponse. Sur S1, la rotation à 90° dégage la zone de travail sur les vues du dessus.
 
 Juste après la fermeture, `GraspChecker.before_lift()` utilise l'angle réel de la pince pour écarter une fermeture à vide. Il cherche ensuite la couleur du cube entre les mâchoires avec la caméra pince. À cette hauteur, la vue du dessus peut être masquée et une image du cube sous la pince peut tromper la caméra de la pince. La vue du dessus reste utilisée pour la vérification après mouvement.
 
@@ -184,7 +184,7 @@ rayon horizontal du bout des mâchoires est aussi borné par
 `TOP_DOWN_MAX_RADIUS_M` (0,40 m par défaut) et par la boîte `WORKSPACE`.
 En mode `pose`, la boîte s'applique au point piloté compensé.
 
-Rayons atteignables par la cinématique locale, échantillonnés tous les
+Mesures historiques avant recalibration. Rayons atteignables par la cinématique locale, échantillonnés tous les
 millimètres dans `base_link` avec le roulis par défaut (0°), une inclinaison
 maximale de 35° et le décalage d'ouverture à 0. Les colonnes donnent les
 extrémités mesurées dans trois directions avant l'application de
@@ -252,7 +252,7 @@ désormais 0,08 m (au-dessus d'un grand cube d'environ 5 cm) et
 `GRASP_MAX_TILT_DEG` 45° ; la cinématique inverse garde la pince la plus
 verticale possible et n'incline qu'au besoin. La boîte `WORKSPACE` est élargie
 (x ≤ 0,45 m, |y| ≤ 0,45 m) car elle s'applique au bout des mâchoires en mode
-joints. Portée du trajet complet vers un petit cube, calculée avec
+joints. Portée historique avant correction d'ouverture et de hauteur, calculée avec
 `vertical_path` :
 
 | Direction | Plage atteignable |
@@ -263,39 +263,6 @@ joints. Portée du trajet complet vers un petit cube, calculée avec
 
 `TOP_DOWN_MAX_RADIUS_M` (0,40 m) reste un plafond. Un cube à moins de
 ~18–20 cm de la base est hors de portée par le dessus.
-
-## Lancer le projet
-
-```bash
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
-pytest
-```
-
-S1 et S2, VPN connecté, sur deux seeds. Le verdict vient d'une nouvelle image :
-
-```bash
-python scripts/run_level1.py S1 --seed 1 --seed 2
-python scripts/run_level1.py S2 --seed 1 --seed 2
-```
-
-## Publier sur le site du hackathon
-
-1. Complétez `projet.json` (nom, pitch, description, écoles, technologies, liens).
-2. Ajoutez vos captures dans `captures/` et listez-les dans `projet.json`.
-3. Déposez votre vidéo de démo à la racine du dépôt, sous le nom `video.mp4`, et écrivez `"video": "video.mp4"` dans `projet.json` : elle se lit sur votre fiche. Un enregistrement d'écran de 1 à 3 minutes, en MP4 (H.264), 1080p, de moins de 50 Mo ; GitHub refuse un fichier de plus de 100 Mo.
-4. Poussez sur `main` : votre fiche est mise à jour en une à deux minutes. Elle reste cachée au public jusqu'à la révélation des projets (vendredi 18 décembre à 11h30) ; d'ici là, vérifiez-la avec le lien d'aperçu épinglé dans le salon Discord de votre équipe.
-
-Toute la doc : https://belugo.code4sud.fr/doc/
-
-## Démo en ligne
-
-Si votre projet est un site sans serveur, il est publié automatiquement sur GitHub Pages à chaque push :
-`https://code4sud.github.io/2026-12-equipe-05/`. Reportez cette adresse dans le champ `demo` de `projet.json`.
-
-## Licence
-
-MIT — voir `LICENSE`.
 
 ### Hauteur des petits cubes dans Gazebo
 
@@ -317,3 +284,81 @@ de hauteur et 25,25° d'inclinaison donnent 7,1 mm d'avance. La pince est
 restée à 17,5° avec le cube visible après la levée. L'écart à l'approche
 mesure toujours la distance entre la pointe et le centre du cube, avance
 comprise. Le survol sans contact vise le centre sans cette correction.
+
+## Lancer le projet
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+pytest
+```
+
+S1 et S2, VPN connecté, sur deux seeds. Le verdict vient d'une nouvelle image :
+
+```bash
+python scripts/run_level1.py S1 --seed 1 --seed 2
+python scripts/run_level1.py S2 --seed 1 --seed 2
+```
+
+### Banc sans interface et survol
+
+La démo doit être joignable sur le port 8791 et libre. Chaque script prend
+un verrou local commun et contrôle `mission.running` et `mission.loading`
+avant chaque POST. Un refus ou une démo inaccessible interdit la commande.
+Utiliser une seule sandbox à la fois. Après deux erreurs 500 consécutives
+sur l'état du robot ou un `START_STATE_INVALID`, le script réinitialise la
+sandbox et recharge la scène si son identifiant est connu.
+
+```bash
+.venv/bin/python scripts/survol.py
+.venv/bin/python scripts/banc.py --scenario S1 --seeds 1 2 3 --sans-llm --saisie-seule
+.venv/bin/python scripts/banc.py --scenario S1 --seeds 1 2 3 --sans-llm
+```
+
+Le survol utilise la scène courante. Il dégage la vue, ouvre la pince,
+vise chaque cube accessible à z = 0,08 m en une commande articulaire et
+revient au repos. Un centre masqué ou hors de portée est signalé.
+Le diagnostic demande trois mesures et distingue un biais suivant l'axe
+des doigts d'un écart croissant avec le rayon. Il ne modifie aucun réglage.
+
+Le banc recharge chaque seed. `--consigne "…"` remplace la phrase de
+`pdf-recap.md`. Sans `--sans-llm`, il utilise les fournisseurs présents dans
+l'environnement et les règles locales en secours. Il ne lit pas le fichier
+`.env`. Avec `--saisie-seule`, il contrôle la première prise sur place après
+la levée et laisse le cube dans la pince en cas de réussite.
+
+Chaque dossier de `logs/banc/` contient les PNG bruts des deux caméras,
+la profondeur et les vues du dessus annotées. Le carré jaune indique la
+détection initiale, la croix magenta la visée et le cercle vert le milieu
+estimé des doigts projeté à la hauteur du cube. La mesure utilise la croix
+noire du boîtier, visible même lorsque les doigts sont masqués. Sa position
+mesurée sur la pose inclinée p6 vaut (−12,1, +66,9, −103,8) mm dans le
+repère du service. L'orientation et l'ouverture viennent de l'état publié.
+Les vues et l'état sont lus successivement, ce qui limite la précision en
+mouvement. Si le repère manque, la mesure reste indisponible.
+`cube_camera_pince_px` donne le décalage du centre de la zone de couleur
+la plus proche du centre image, positif vers la droite et vers le bas.
+
+Le banc écrit `captures.json` au fil de l'essai, puis `rapport.txt` et
+`rapport.json` par seed. `bilan.txt` et `bilan.json` dans le premier dossier
+résument la série. La durée va de l'appel à `process_instruction` à son
+verdict. Elle inclut les captures intermédiaires, le chargement est chronométré
+à part. Un code de sortie non nul signale une série incomplète ou un échec.
+
+## Publier sur le site du hackathon
+
+1. Complétez `projet.json` (nom, pitch, description, écoles, technologies, liens).
+2. Ajoutez vos captures dans `captures/` et listez-les dans `projet.json`.
+3. Déposez votre vidéo de démo à la racine du dépôt, sous le nom `video.mp4`, et écrivez `"video": "video.mp4"` dans `projet.json` : elle se lit sur votre fiche. Un enregistrement d'écran de 1 à 3 minutes, en MP4 (H.264), 1080p, de moins de 50 Mo ; GitHub refuse un fichier de plus de 100 Mo.
+4. Poussez sur `main` : votre fiche est mise à jour en une à deux minutes. Elle reste cachée au public jusqu'à la révélation des projets (vendredi 18 décembre à 11h30) ; d'ici là, vérifiez-la avec le lien d'aperçu épinglé dans le salon Discord de votre équipe.
+
+Toute la doc : https://belugo.code4sud.fr/doc/
+
+## Démo en ligne
+
+Si votre projet est un site sans serveur, il est publié automatiquement sur GitHub Pages à chaque push :
+`https://code4sud.github.io/2026-12-equipe-05/`. Reportez cette adresse dans le champ `demo` de `projet.json`.
+
+## Licence
+
+MIT — voir `LICENSE`.
