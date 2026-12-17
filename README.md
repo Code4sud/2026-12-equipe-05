@@ -40,6 +40,30 @@ Un champ inconnu est refusé : un JSON du LLM qui invente des coordonnées écho
 
 Gauche et droite suivent le repère ROS : +y est à gauche du robot. Si la caméra ou le jury lisent la scène dans l'autre sens, `LEFT_IS_POSITIVE_Y=0` inverse ce sens.
 
+## Agent : qui décide quoi
+
+`agent/agent.py` tient une règle unique : **Oreus orchestre, le Python valide et commande.** Le modèle choisit parmi six outils (`observe_scene`, `detect_objects`, `move_robot`, `control_gripper`, `verify_result`, `ask_clarification`) et rien d'autre. Il ne reçoit jamais l'URL de la sandbox, ne compose aucune requête HTTP et ne fournit aucune coordonnée : seul le Python appelle `SandboxClient`. `move_robot` n'accepte qu'un plan déjà passé par `validate_plan` puis converti par `to_controller_steps` ; `control_gripper` n'accepte qu'un état `open` ou `closed`, jamais un angle. Un outil inconnu ou un argument interdit est refusé et journalisé, sans atteindre la sandbox.
+
+L'ordre d'une mission est fixé par le code, pas par le modèle : consigne, observation, `parse_instruction`, `detect_ambiguity`. Si la cible est ambiguë, `ask_clarification` s'arrête là et **aucun mouvement n'est commandé**. Sinon `build_plan`, `execute_plan`, puis `verify_result`. En cas d'échec, replan sur une nouvelle observation dans la limite de `MAX_ATTEMPTS`, puis un `MissionResult` en échec explicite. Une erreur du contrôleur déclenche `emergency_stop`, puis remonte dans le journal et dans `MissionResult.last_error`.
+
+Chaque appel d'outil est journalisé (nom, arguments, résultat ou erreur, horodatage) dans `Agent.journal` / `journal_dicts()`, prêt pour l'interface de démo (#15). Aucun second LLM ne résume la mission.
+
+### Brancher Oreus
+
+L'adaptateur suit la référence [docs.oreus.ai](https://docs.oreus.ai/en/docs/api) : `POST /api/v1/external/inference/chat/completions`, avec une **clé de modèle**. Une clé d'agent ignore `tools` et ne peut pas appeler `move_robot`. `OREUS_MODEL` est l'identifiant renvoyé par `GET /api/v1/external/inference/models`.
+
+```bash
+export OREUS_BASE_URL="https://app.oreus.ai"
+export OREUS_API_KEY="…"          # clé de modèle, jamais dans le dépôt
+export OREUS_MODEL="…"            # id listé par l'API
+```
+
+Sans ces réglages, `make_model()` renvoie `None` et l'agent retombe sur `parse_instruction` sans réseau. `verify_result` relit la scène après le mouvement. Un JSON d'arguments illisible n'exécute rien.
+
+### En attente des modules voisins
+
+La vision (#4) et le vérificateur (#10) ne sont pas encore sur `main`. `agent/perception.py` pose leurs protocoles injectables, `SceneObserver.observe()` et `ResultVerifier.verify()`, sans les implémenter : l'agent reçoit l'objet par argument. `StaticSceneObserver` et `AlwaysSuccessVerifier` servent aux tests et à la démo sans bras.
+
 ## Lancer le projet
 
 ```bash

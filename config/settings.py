@@ -108,3 +108,17 @@ TRAY_HALF_SIZE = float(os.environ.get("TRAY_HALF_SIZE", "0.04"))
 
 # Nombre maximal de replanifications après un échec, pour une même consigne.
 MAX_ATTEMPTS = int(os.environ.get("MAX_ATTEMPTS", "3"))
+
+# --- Oreus (issue #8) -------------------------------------------------------
+# Hôte de l'API (https://app.oreus.ai). Le chemin
+# /api/v1/external/inference/chat/completions est ajouté par l'adaptateur.
+# Clé de modèle, pas clé d'agent : seule la clé de modèle accepte tools.
+# Aucun secret dans le code ni dans le dépôt. Sans ces réglages, l'agent
+# fonctionne avec son parseur local, sans appel réseau.
+
+OREUS_BASE_URL = os.environ.get("OREUS_BASE_URL", "")
+OREUS_API_KEY = os.environ.get("OREUS_API_KEY", "")
+OREUS_MODEL = os.environ.get("OREUS_MODEL", "")
+
+# Délai d'attente d'une réponse du service du modèle, en secondes.
+OREUS_HTTP_TIMEOUT = float(os.environ.get("OREUS_HTTP_TIMEOUT", "30.0"))
