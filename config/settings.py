@@ -108,7 +108,7 @@ PLACE_Z = float(os.environ.get("PLACE_Z", "0.045"))
 
 # Rayon horizontal du bout des mâchoires, avant compensation de TIP_OFFSET_M.
 # Voir README.md pour l'estimation géométrique et la marge retenue.
-TOP_DOWN_MAX_RADIUS_M = float(os.environ.get("TOP_DOWN_MAX_RADIUS_M", "0.30"))
+TOP_DOWN_MAX_RADIUS_M = float(os.environ.get("TOP_DOWN_MAX_RADIUS_M", "0.35"))
 if not math.isfinite(TOP_DOWN_MAX_RADIUS_M) or TOP_DOWN_MAX_RADIUS_M <= 0:
     raise ValueError("TOP_DOWN_MAX_RADIUS_M doit être un rayon positif et fini")
 

@@ -139,7 +139,7 @@ Chaîne de calibration : `pixel (u, v) → profondeur → point caméra → base
 
 ### Portée horizontale pour les saisies et dépôts
 
-Le planificateur limite à **30 cm** la distance horizontale entre l'origine de
+Le planificateur limite à **35 cm** la distance horizontale entre l'origine de
 `base_link` et le cube ou l'emplacement réel de dépôt. Le seuil
 `TOP_DOWN_MAX_RADIUS_M` se règle en mètres dans l'environnement. Le rayon est
 calculé avant la compensation du recul des mâchoires. La boîte `WORKSPACE`
@@ -174,9 +174,12 @@ dans le repère de la cinématique directe.
 
 Avec une pince strictement verticale et les limites configurées, le z
 maximal calculé pour ce repère terminal est d'environ 2,1 cm. Le seuil
-opérationnel prend 5,5 cm de marge sur le plus petit rayon de la colonne
-inclinée, en tenant compte des erreurs de perception et de l'incertitude sur
-le repère piloté. L'inclinaison de 35° sert d'hypothèse de calcul. Le seuil
+opérationnel de 35 cm reste juste sous le plus petit rayon de la colonne
+inclinée (35,5 cm, à l'approche). L'étude proposait 30 cm (5,5 cm de marge) ;
+35 cm a été retenu pour ne pas refuser la majorité des cubes des scénarios,
+au prix d'une marge faible face aux erreurs de perception et à l'incertitude
+sur le repère piloté. Revenir à 30 cm avec ``TOP_DOWN_MAX_RADIUS_M=0.30`` si
+des collisions réapparaissent. L'inclinaison de 35° sert d'hypothèse de calcul. Le seuil
 filtre les cibles trop lointaines. La pose choisie par MoveIt, le dégagement
 au-dessus de la table et le succès de la prise restent à vérifier en
 simulation. Seule la cinématique directe a été appelée pour cette étude.
