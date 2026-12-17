@@ -18,6 +18,8 @@ from config.settings import SAFE_POSE
 from robot.robot_api import SandboxClient, SandboxError
 from vision import calibration
 
+pytestmark = pytest.mark.usefixtures("mode_pose")
+
 
 SCENE = Scene.model_validate({
     "objects": [

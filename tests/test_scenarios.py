@@ -11,6 +11,8 @@ from config.settings import GRIPPER_OPEN, OBSERVE_PAN_DEG, WORKSPACE
 from robot.robot_api import SandboxError
 from scripts import run_level1
 
+pytestmark = pytest.mark.usefixtures("mode_pose")
+
 SCENES = Path(__file__).parent / "fixtures" / "scenes"
 
 

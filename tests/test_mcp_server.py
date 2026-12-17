@@ -10,6 +10,8 @@ from agent.mcp_server import _Bridge, http_app
 from agent.models import Scene
 from agent.perception import AlwaysSuccessVerifier, CameraSceneObserver, StaticSceneObserver
 
+pytestmark = pytest.mark.usefixtures("mode_pose")
+
 
 class FakeRobot:
     def __init__(self):

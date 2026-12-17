@@ -4,8 +4,8 @@ Transforme un plan en primitives robot déjà bornées : chaque cible passe par
 les garde-fous de robot.safety avant d'atteindre le client HTTP de l'issue #3.
 
 Séquences de base :
-- execute_pick  : approche -> ouverture pince -> descente -> fermeture pince -> remontée
-- execute_place : approche -> descente -> ouverture pince -> repli sûr
+- execute_pick  : approche, ouverture, descente, fermeture, contrôle éventuel, remontée
+- execute_place : approche, descente, ouverture, remontée en mode joints, repli sûr
 - clear_view    : repli sûr -> rotation de la base, hors du champ de la caméra
 
 Sur tout échec (Mouvement MoveIt failed, timeout, robot injoignable), le
@@ -17,10 +17,12 @@ from __future__ import annotations
 
 from contextlib import nullcontext
 from functools import partial
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
+from config import settings
 from config.settings import (
     APPROACH_Z,
+    GRASP_STEP_M,
     GRASP_Z_LARGE,
     GRASP_Z_SMALL,
     GRIPPER_GRASP,
@@ -30,6 +32,7 @@ from config.settings import (
     PLACE_Z,
     SAFE_POSE,
 )
+from robot.kinematics import vertical_path
 from robot.robot_api import NotReadyError, SandboxClient, SandboxError
 from robot.safety import SafetyError, check_limits, check_workspace, emergency_stop
 
@@ -40,6 +43,10 @@ _PLAN_BLOCKING = (SandboxError, NotReadyError, TimeoutError)
 STEP_TYPES = ("home", "approach", "lower", "lift", "close", "open", "pick", "place", "move_joints")
 
 Step = Union[Dict[str, Any], object]
+
+
+class GraspFailedError(RuntimeError):
+    """Le contrôle a refusé la prise deux fois ; la pince a été rouverte."""
 
 
 def _field(obj: Any, name: str, default: Any = None) -> Any:
@@ -76,8 +83,13 @@ def _move(api: SandboxClient, x: float, y: float, z: float) -> None:
     api.move_pose(x=x, y=y, z=z)
 
 
-def _gripper(api: SandboxClient, value: float) -> None:
-    api.move_gripper(gripper=value)
+def _gripper(api: SandboxClient, value: float) -> Any:
+    return api.move_gripper(gripper=value)
+
+
+def _joint_moves(api: SandboxClient, path: Sequence[dict[str, float]]) -> None:
+    for joints in path:
+        api.move_joints(**check_limits(joints))
 
 
 def _run(api: SandboxClient, trace, observer, action, *args) -> Dict[str, Any]:
@@ -103,12 +115,16 @@ def execute_pick(
     approach_z: float = APPROACH_Z,
     *,
     observer=None,
+    yaw_deg: float | None = None,
+    grasp_check: Callable[[Any], str | None] | None = None,
 ) -> List[Dict[str, Any]]:
     """Saisit un objet en (x, y).
 
     z explicite force l'altitude de saisie ; sinon elle dépend de la taille
-    du cube (GRASP_Z_SMALL / GRASP_Z_LARGE de la config). Le robot s'arrête
-    immobile entre chaque phase (wait_until_idle du client #3).
+    du cube (GRASP_Z_SMALL / GRASP_Z_LARGE de la config). Les coordonnées
+    visent les mâchoires en mode joints et le point piloté en mode pose.
+    Si fourni, grasp_check reçoit la réponse de fermeture et renvoie la
+    raison d'un échec ou None. Le contrôle a lieu à la hauteur de saisie.
     """
     if z is None:
         if size == "small":
@@ -122,12 +138,47 @@ def execute_pick(
     def step(name: str, detail: str, action, *args) -> None:
         trace.append(_run(api, {"action": name, "detail": detail}, observer, action, *args))
 
-    step("approach", f"({x:.3f}, {y:.3f}, {approach_z:.3f})", _move, api, x, y, approach_z)
-    # La pince peut être fermée : valeur par défaut, ou saisie interrompue.
+    if settings.GRASP_MODE == "joints":
+        path = vertical_path(x, y, approach_z, z, yaw_deg=yaw_deg)
+        retry_z = approach_z + (z - approach_z) * (len(path) - 2) / (len(path) - 1)
+
+        def travel(name, height, segment):
+            step(name, f"({x:.3f}, {y:.3f}, {height:.3f})", _joint_moves, api, segment)
+
+        approach, descent = path[:1], path[1:]
+        retry_up, retry_down = path[-2:-1], path[-1:]
+        ascent = path[-2::-1]
+    else:
+        for height in (approach_z, z):
+            check_workspace(x, y, height)
+        retry_z = min(approach_z, z + GRASP_STEP_M)
+
+        def travel(name, height, segment):
+            step(name, f"({x:.3f}, {y:.3f}, {height:.3f})", _move, api, x, y, height)
+
+        approach = descent = retry_up = retry_down = ascent = None
+
+    travel("approach", approach_z, approach)
     step("open", f"pince {GRIPPER_OPEN:.1f}°", _gripper, api, GRIPPER_OPEN)
-    step("lower", f"({x:.3f}, {y:.3f}, {z:.3f})", _move, api, x, y, z)
-    step("close", f"pince {GRIPPER_GRASP:.1f}°", _gripper, api, GRIPPER_GRASP)
-    step("lift", f"({x:.3f}, {y:.3f}, {approach_z:.3f})", _move, api, x, y, approach_z)
+    travel("lower", z, descent)
+    closure = None
+
+    def close():
+        nonlocal closure
+        closure = _gripper(api, GRIPPER_GRASP)
+
+    for attempt in range(2):
+        step("close", f"pince {GRIPPER_GRASP:.1f}°", close)
+        failure = grasp_check(closure) if grasp_check is not None else None
+        if failure is None:
+            travel("lift", approach_z, ascent)
+            break
+        step("open", f"pince {GRIPPER_OPEN:.1f}°", _gripper, api, GRIPPER_OPEN)
+        if attempt:
+            travel("retract", approach_z, ascent)
+            raise GraspFailedError(failure)
+        travel("approach", retry_z, retry_up)
+        travel("lower", z, retry_down)
     return trace
 
 
@@ -148,10 +199,18 @@ def execute_place(
     def step(name: str, detail: str, action, *args) -> None:
         trace.append(_run(api, {"action": name, "detail": detail}, observer, action, *args))
 
-    step("approach", f"({x:.3f}, {y:.3f}, {approach_z:.3f})", _move, api, x, y, approach_z)
-    step("lower", f"({x:.3f}, {y:.3f}, {place_z:.3f})", _move, api, x, y, place_z)
+    sx, sy, sz = check_workspace(*(float(v) for v in safe_pose))
+    if settings.GRASP_MODE == "joints":
+        path = vertical_path(x, y, approach_z, place_z)
+        step("approach", f"({x:.3f}, {y:.3f}, {approach_z:.3f})", _joint_moves, api, path[:1])
+        step("lower", f"({x:.3f}, {y:.3f}, {place_z:.3f})", _joint_moves, api, path[1:])
+    else:
+        check_workspace(x, y, place_z)
+        step("approach", f"({x:.3f}, {y:.3f}, {approach_z:.3f})", _move, api, x, y, approach_z)
+        step("lower", f"({x:.3f}, {y:.3f}, {place_z:.3f})", _move, api, x, y, place_z)
     step("open", f"pince {GRIPPER_OPEN:.1f}°", _gripper, api, GRIPPER_OPEN)
-    sx, sy, sz = (float(v) for v in safe_pose)
+    if settings.GRASP_MODE == "joints":
+        step("lift", f"({x:.3f}, {y:.3f}, {approach_z:.3f})", _joint_moves, api, path[-2::-1])
     step("retract", f"({sx:.3f}, {sy:.3f}, {sz:.3f})", _move, api, sx, sy, sz)
     return trace
 
@@ -195,6 +254,8 @@ def _dispatch(api: SandboxClient, step_obj: Step, observer) -> Dict[str, Any]:
             z=None if z is None else float(z),
             size=_field(step_obj, "size", "small"),
             observer=observer,
+            yaw_deg=_field(step_obj, "yaw_deg"),
+            grasp_check=_field(step_obj, "grasp_check"),
         )
         return {"action": "pick", "detail": f"({x:.3f}, {y:.3f})", "steps": trace}
 

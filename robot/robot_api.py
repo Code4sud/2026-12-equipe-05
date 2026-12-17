@@ -419,7 +419,10 @@ class SandboxClient:
     # --- kinématique ------------------------------------------------------
 
     def forward_kinematics(self, **targets: float) -> Dict[str, float]:
-        """Pose cartésienne (x, y, z m ; roll, pitch, yaw degrés) de la pince
-        pour des angles articulaires en degrés. Ne bouge pas le robot."""
+        """Pose du repère terminal de la sandbox, sans mouvement.
+
+        Les articulations et les angles roll, pitch, yaw sont en degrés.
+        Les coordonnées x, y, z sont en mètres.
+        """
         _check_joint_limits(targets)
         return self._request("POST", "/kinematics/forward", json=dict(targets)).json()

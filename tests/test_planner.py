@@ -40,6 +40,8 @@ from config.settings import (
 from robot.robot_controller import execute_plan
 from vision.calibration import load_calibration, pixel_to_robot_at_height
 
+pytestmark = pytest.mark.usefixtures("mode_pose")
+
 POINTS = Path(__file__).parent / "fixtures" / "calibration" / "points.json"
 
 

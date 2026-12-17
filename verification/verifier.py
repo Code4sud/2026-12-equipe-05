@@ -542,6 +542,24 @@ class GraspChecker:
         self.checks.append(check)
         return check
 
+    def before_lift(self, action: PlanAction, before: Scene, closure: Any) -> Check:
+        """Contrôle immobile, à la hauteur de saisie.
+
+        Une fermeture arrivée à sa consigne indique une pince vide même si
+        la caméra voit le cube sur la table. À cette hauteur, la vue du
+        dessus ne permet pas de confirmer que le cube accompagne la pince.
+        """
+        target = _object(before, action.object_id)
+        if target is None:
+            check = Check(False, f"{action.object_id} est absent de la scène de départ")
+        elif isinstance(closure, dict) and "gripper" in closure and not closure.get("blocked"):
+            check = Check(False, "la pince a atteint sa consigne de fermeture", {"gripper_camera": None})
+        else:
+            gripper = _gripper_image(self._api)
+            check = verify_grasp(target, gripper_rgb=gripper, before=before)
+        self.checks.append(check)
+        return check
+
     def _top_view(self, target: SceneObject, before: Scene, gripper: Optional[np.ndarray]) -> Optional[Check]:
         """Vue du dessus, bras sorti de l'image si possible. ``None`` : pas d'image."""
         try:

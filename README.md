@@ -38,7 +38,7 @@ Un champ inconnu est refusé : un JSON du LLM qui invente des coordonnées écho
 - Plusieurs cubes sur un même plateau sont posés à des emplacements distincts, espacés de `DROP_SPACING` et libres de tout cube déjà présent.
 - Un objet ou un plateau sans position bloque le plan : sans calibration, gauche et droite n'ont pas de sens.
 - `validate_plan` refuse un objet absent, un objet déplacé deux fois ou un point de passage hors du volume de travail.
-- Le plan vise avec le bout des mâchoires. `to_controller_steps` produit les étapes `pick` et `place` de `robot_controller.execute_plan` et recule chaque cible de `TIP_OFFSET_M` (10,8 cm, lu dans `config/calibration.json`) vers la base, car le bras pilote un point en arrière de ce bout. `validate_plan` contrôle le volume de travail pour le point piloté seulement. Conséquence : un objet devant la base est accepté entre environ 16 et 46 cm.
+- Le plan vise le bout des mâchoires. En mode `joints`, `to_controller_steps` transmet directement ces coordonnées et `validate_plan` vérifie les trajets verticaux de saisie et de dépôt. En mode `pose`, le planificateur recule chaque cible de `TIP_OFFSET_M` (10,75 cm par défaut) vers la base et vérifie le volume du point piloté.
 - Un objet ou un plateau `partial` (en partie caché) n'est jamais visé : son centre est faux. Le plan est refusé jusqu'à une nouvelle observation.
 - Un cube est « posé sur un plateau » si la vision a rempli `on_tray`. Sinon, la distance au centre décide (`TRAY_HALF_SIZE`, 5,3 cm).
 
@@ -159,7 +159,7 @@ Des cubes collés de même couleur sont séparés : la profondeur distingue peti
 
 **Dégager le bras avant d'observer** : il cache des cubes et des bords de plateau. Ce qui reste visible est marqué `partial`. L'agent le fait après chaque dépôt et chaque échec de mouvement (`clear_view` : `SAFE_POSE`, puis base tournée de `OBSERVE_PAN_DEG`), jamais avant la première photo, car S9 interdit tout mouvement avant la réponse. Cette pose n'a pas encore été confirmée sur la sandbox.
 
-`object_in_gripper()` confirme la prise avec la caméra pince, dans la seule zone des mâchoires. À appeler après la remontée : pince basse, un cube resté juste sous l'ouverture peut encore tromper le test. Seuil provisoire, pas encore vérifié sur une vraie saisie.
+Juste après la fermeture, `GraspChecker.before_lift()` utilise l'angle réel de la pince pour écarter une fermeture à vide. Il cherche ensuite la couleur du cube entre les mâchoires avec la caméra pince. À cette hauteur, la vue du dessus peut être masquée et une image du cube sous la pince peut tromper la caméra de la pince. La vue du dessus reste utilisée pour la vérification après mouvement.
 
 Chaîne de calibration : `pixel (u, v) → profondeur → point caméra → base_link`.
 
@@ -173,78 +173,81 @@ Chaîne de calibration : `pixel (u, v) → profondeur → point caméra → base
 
 À savoir pour le pick and place :
 
-- Le point piloté par `/move/pose/manipulator` et renvoyé par `/state/robot` est environ **11 cm en arrière du bout des mâchoires** (ajusté : 10,8 cm). Le planificateur en tient compte ; `execute_pick()` et `execute_place()` appelés à la main attendent le point piloté. La valeur suppose une pince à peu près horizontale et n'a pas encore été confirmée par une saisie.
-- `/kinematics/forward` ne donne pas la même pose que `/state/robot` pour les mêmes angles : 9,4 cm d'écart en x au repos.
+- `execute_pick()` et `execute_place()` attendent les coordonnées du bout des mâchoires en mode `joints` et celles du point piloté en mode `pose`. Le recul de 10,75 cm a été calibré pour la pince à peu près horizontale.
+- Pour les mêmes angles au repos, `/kinematics/forward` et `/state/robot` renvoient des repères dont les positions diffèrent de 9,4 cm en x.
 - `/state/robot` tombe régulièrement en erreur 500 ; recharger un scénario le relance pour un temps. Pas encore de point à x = 0,28 m pour cette raison.
 
 ### Portée horizontale pour les saisies et dépôts
 
-Le planificateur limite à **40 cm** la distance horizontale entre l'origine de
-`base_link` et le cube ou l'emplacement réel de dépôt. Le seuil
-`TOP_DOWN_MAX_RADIUS_M` se règle en mètres dans l'environnement. Le rayon est
-calculé avant la compensation du recul des mâchoires. La boîte `WORKSPACE`
-s'applique ensuite au point piloté. Le cube à (0,375 m, 0,193 m) est ainsi
-refusé à 42,2 cm avant tout ordre de mouvement.
+En mode `joints`, le planificateur refuse avant mouvement tout plan dont la
+cinématique inverse ne trouve pas un trajet d'approche et de descente. Le
+rayon horizontal du bout des mâchoires est aussi borné par
+`TOP_DOWN_MAX_RADIUS_M` (0,40 m par défaut) et par la boîte `WORKSPACE`.
+En mode `pose`, la boîte s'applique au point piloté compensé.
 
-Le calcul de portée part de l'URDF public SO-101 (`so101_new_calib`) et des
-limites articulaires de la sandbox dans `config/settings.py`. Les distances
-entre axes successifs épaule–coude, coude–poignet et poignet–roulis sont
-d'environ 11,6, 13,5 et 6,4 cm. La chaîne de transformations URDF donne la
-pose de `gripper_frame_link`. Au repos, le calcul et
-`POST /kinematics/forward` donnent tous deux x = 39,1 cm. Le repère terminal
-du service est décalé d'environ 0,77 cm en y et 0,76 cm en z au repos. En
-exprimant cet écart dans le repère terminal, on retrouve les positions des
-quatre solutions inclinées ci-dessous à moins de 0,1 mm avec le service.
-[URDF de référence](https://github.com/TheRobotStudio/SO-ARM100/blob/main/Simulation/SO101/so101_new_calib.urdf)
+Rayons atteignables par la cinématique locale, échantillonnés tous les
+millimètres dans `base_link` avec le roulis par défaut (0°), une inclinaison
+maximale de 35° et le décalage d'ouverture à 0. Les colonnes donnent les
+extrémités mesurées dans trois directions avant l'application de
+`WORKSPACE`. À ces hauteurs, le modèle ne trouve aucune solution strictement
+verticale dans ces directions.
 
-Pour reproduire l'estimation, composer les transformations des joints
-depuis `base_link`, appliquer le décalage terminal, puis maximiser
-`hypot(x, y)` sous les limites articulaires, à z fixé. Les axes de flexion
-étant pratiquement parallèles, la somme épaule, coude et poignet vaut 90°
-(modulo 360°) pour pointer à la verticale vers le bas et 55° pour une
-inclinaison de 35° vers l'avant. Les rayons sont des estimations géométriques
-dans le repère de la cinématique directe.
+| Hauteur réglée | z | De face | À ±45° |
+| --- | ---: | ---: | ---: |
+| `GRASP_Z_SMALL` | 3,5 cm | 16,5 à 39,9 cm | 15,1 à 38,6 cm |
+| `GRASP_Z_LARGE` | 6,0 cm | 18,2 à 39,0 cm | 16,8 à 37,8 cm |
+| `APPROACH_Z` | 12,0 cm | 25,0 à 32,2 cm | 23,7 à 31,0 cm |
+| `PLACE_Z` | 4,5 cm | 17,3 à 39,6 cm | 15,9 à 38,4 cm |
 
-| Hauteur réglée | z | Pince verticale vers le bas | Pince inclinée de 35° depuis la verticale |
-| --- | ---: | --- | ---: |
-| `GRASP_Z_SMALL` | 3,5 cm | Hors limites articulaires | 41,4 cm |
-| `GRASP_Z_LARGE` | 6,0 cm | Hors limites articulaires | 40,7 cm |
-| `APPROACH_Z` | 12,0 cm | Hors limites articulaires | 35,5 cm |
-| `PLACE_Z` | 4,5 cm | Hors limites articulaires | 41,2 cm |
-
-Avec une pince strictement verticale et les limites configurées, le z
-maximal calculé pour ce repère terminal est d'environ 2,1 cm. Le seuil
-opérationnel est de 40 cm. L'étude proposait 30 cm (5,5 cm de marge sous les
-35,5 cm de l'approche à 12 cm) ; 35 cm refusait encore plus de la moitié des
-seeds. 40 cm reste sous les ~41 cm calculés pour la saisie et le dépôt, et sous
-les 42 cm où le bras s'est couché sur la table, mais dépasse la limite calculée
-pour l'approche : à valider en simulation. Revenir à 35 cm
-(``TOP_DOWN_MAX_RADIUS_M=0.35``) si des collisions réapparaissent. L'inclinaison de 35° sert d'hypothèse de calcul. Le seuil
-filtre les cibles trop lointaines. La pose choisie par MoveIt, le dégagement
-au-dessus de la table et le succès de la prise restent à vérifier en
-simulation. Seule la cinématique directe a été appelée pour cette étude.
+Les trois trajets complets, de l'approche à la saisie ou au dépôt, ont la
+même enveloppe échantillonnée que l'approche dans ces directions. Les angles
+du cube et le réglage de la mâchoire peuvent modifier la portée. La cible
+de la démo en (0,261 ; −0,293) m est refusée pour son trajet d'approche.
 
 #### Orientation imposée par `move_joints`
 
-Une cinématique inverse pourrait calculer les angles pour viser une
-position et une inclinaison déterminées. La rotation de base fixe
-l'azimut, les trois flexions règlent la position dans le plan du bras et
-l'inclinaison, et le roulis oriente les mâchoires. Un premier solveur
-géométrique ou numérique serait de complexité modérée. Pour exécuter une
-prise, il faudrait aussi identifier le repère du bout des mâchoires et
-appliquer le décalage en 3D selon l'orientation. Il faudrait choisir une
-branche continue pour l'approche, la descente et la remontée, puis contrôler
-les collisions du bras, des mâchoires et du cube sur toute la trajectoire.
-Une cible articulaire fixe l'orientation à l'arrivée, tandis que le
-déplacement entre deux cibles peut courber la trajectoire de la pince.
+`robot/kinematics.py` reprend les dimensions du SO-101. Les rotations URDF proches d'un quart de tour sont arrondies pour traiter les
+trois flexions dans un plan. Pour chaque inclinaison candidate, la base et le
+roulis fixent le plan du bras et la direction des mâchoires. La loi des
+cosinus donne les deux branches du coude ; la flexion du poignet complète
+l'inclinaison visée. La recherche part de la verticale par pas d'au plus
+0,25° et garde, sur la descente, une même inclinaison et une même branche.
+Si la scène fournit `yaw_deg` en degrés dans `base_link`, le roulis aligne
+l'axe de fermeture sur une face du cube, modulo 90°. Sinon il vaut 0°.
+[URDF de référence](https://github.com/TheRobotStudio/SO-ARM100/blob/main/Simulation/SO101/so101_new_calib.urdf)
 
-L'intérêt principal serait de maîtriser l'orientation et de refuser une
-pose insoluble avant le mouvement. Une pince strictement verticale à ces
-quatre hauteurs reste hors limites dans le modèle actuel. En autorisant
-35° d'inclinaison, l'enveloppe théorique commune atteint 35,5 cm, soit
-5,5 cm au-delà du seuil actuel. Cet écart mesure la marge entre le seuil et
-l'enveloppe calculée. Un gain opérationnel exigerait de valider le repère,
-les trajectoires et les collisions avant de réduire cette marge.
+La validation par `POST /kinematics/forward` a comparé dix configurations,
+dont quatre points d'une descente à (0,270 ; −0,060) m. La distance entre
+`gripper_frame_link` et l'origine renvoyée par le service est de 10,857 à
+10,951 mm. Exprimée dans le repère URDF terminal, la correction est
+(−7,255 ; +8,096 ; 0) mm, avec une rotation de 87,2564° autour de son axe Z.
+Après correction, les écarts mesurés sont de 0,002 à 0,082 mm en position
+et au plus 0,00044° en orientation. Ces mesures comparent des poses du
+modèle calculées sans mouvement.
+
+`GRASP_MODE=joints` est le mode par défaut. Les points d'approche, de
+descente et de remontée sont envoyés via `move_joints` et le repli utilise
+la pose de sécurité habituelle. Après la fermeture, un échec du contrôle
+rouvre la pince à la hauteur de saisie, remonte d'un pas et relance une
+descente. Au deuxième échec, la pince s'ouvre et le bras remonte avant
+le repli, puis la mission se termine en échec. `GRASP_MODE=pose` utilise
+le pilotage cartésien historique pour
+l'approche, la descente et la remontée, avec le même contrôle avant levée.
+
+Pour le premier essai sur la sandbox, partir d'une cible à l'intérieur de
+l'enveloppe, par exemple (0,27 ; −0,06) m, avec un trajet dégagé. Vérifier le
+centrage sur un cube à `GRIPPER_OPEN` et régler `OPEN_JAW_OFFSET_M` en
+mètres, signé le long de l'axe +X de `gripper_frame_link` (axe de
+fermeture). La valeur initiale est zéro, à mesurer pour l'ouverture et la
+taille de cube utilisées. Ajuster `GRIPPER_GRASP` pour qu'une fermeture
+sur le cube s'arrête avant la consigne et contrôler le cadrage de la caméra
+pince à la hauteur de saisie. Vérifier ensuite `GRASP_Z_SMALL`,
+`GRASP_Z_LARGE`, `PLACE_Z` et `APPROACH_Z` sur les images de la
+sandbox. `GRASP_STEP_M` (0,015 m) fixe l'espacement maximal entre cibles
+et `GRASP_MAX_TILT_DEG` (35°) l'écart maximal à la verticale. Observer
+la trajectoire entre deux cibles articulaires et le dégagement de la pince,
+du cube et des autres objets. L'erreur de calibration de la vue du dessus
+reste de l'ordre de 1 à 2 cm.
 
 ## Lancer le projet
 

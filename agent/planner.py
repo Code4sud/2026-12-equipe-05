@@ -10,7 +10,7 @@ autre seed de scénario donne un autre plan.
 
 ``to_controller_steps`` traduit le plan dans le format de
 ``robot.robot_controller.execute_plan``. Le plan vise avec le bout des
-mâchoires ; le contrôleur reçoit le point piloté, en arrière de ce bout.
+mâchoires. En mode pose, le contrôleur reçoit le point piloté.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from agent.models import (
     SceneObject,
     Waypoint,
 )
+from config import settings
 from config.settings import (
     APPROACH_Z,
     DROP_SPACING,
@@ -48,6 +49,7 @@ from config.settings import (
     TOP_DOWN_MAX_RADIUS_M,
     TRAY_HALF_SIZE,
 )
+from robot.kinematics import vertical_path
 from robot.safety import SafetyError, check_workspace
 
 PICK_ONLY_STEPS: tuple[PlanStep, ...] = (
@@ -69,7 +71,7 @@ class PlanningError(ValueError):
 
 
 class ReachError(PlanningError):
-    """Une saisie ou un dépôt dépasse la portée horizontale autorisée."""
+    """La cible ou sa trajectoire sort de la portée de saisie ou de dépôt."""
 
 
 @dataclass(frozen=True)
@@ -167,28 +169,29 @@ def build_plan(instruction: Instruction, scene: Scene) -> Plan:
 
 def validate_plan(plan: Plan, scene: Scene) -> Plan:
     """Refuse un plan qui vise un objet absent ou une cible hors volume."""
-    object_ids = {obj.id for obj in scene.objects}
+    objects = {obj.id: obj for obj in scene.objects}
     tray_ids = {tray.id for tray in scene.platforms}
     moved: set[str] = set()
 
     for action in plan.actions:
-        if action.object_id not in object_ids:
+        if action.object_id not in objects:
             raise PlanningError(f"objet absent de la scène : {action.object_id}")
         if action.object_id in moved:
             raise PlanningError(f"objet déplacé deux fois : {action.object_id}")
         moved.add(action.object_id)
         if action.destination_id is not None and action.destination_id not in tray_ids:
             raise PlanningError(f"plateau absent de la scène : {action.destination_id}")
-        # Vérifier les cibles au bout des mâchoires avant d'appliquer le recul.
         grasp = _waypoint(action, "saisie")
-        _check_reach(grasp.position, f"cube hors de portée ({action.object_id})")
+        _check_reach(
+            grasp.position, f"cube hors de portée ({action.object_id})",
+            yaw_deg=objects[action.object_id].yaw_deg,
+        )
         if action.destination_id is not None:
             drop = _waypoint(action, "dépôt")
             _check_reach(drop.position, f"dépôt hors de portée ({action.destination_id})")
         for waypoint in action.waypoints:
             p = waypoint.position
             try:
-                # Le volume borne le point piloté ; le bout des mâchoires va plus loin.
                 x, y = (p.x, p.y) if waypoint.label == "repli" else _driven_point(p.x, p.y)
                 check_workspace(x, y, p.z)
             except SafetyError as exc:
@@ -239,15 +242,11 @@ def to_controller_steps(plan: Plan, scene: Scene) -> list[dict[str, Any]]:
     for action in plan.actions:
         grasp = _waypoint(action, "saisie")
         x, y = _driven_point(grasp.position.x, grasp.position.y)
-        steps.append(
-            {
-                "type": "pick",
-                "x": x,
-                "y": y,
-                "z": grasp.position.z,
-                "size": objects[action.object_id].size or "small",
-            }
-        )
+        obj = objects[action.object_id]
+        pick = {"type": "pick", "x": x, "y": y, "z": grasp.position.z, "size": obj.size or "small"}
+        if settings.GRASP_MODE == "joints" and obj.yaw_deg is not None:
+            pick["yaw_deg"] = obj.yaw_deg
+        steps.append(pick)
         if action.destination_id is not None:
             drop = _waypoint(action, "dépôt")
             x, y = _driven_point(drop.position.x, drop.position.y)
@@ -422,10 +421,15 @@ def _waypoint(action: PlanAction, label: str) -> Waypoint:
     raise PlanningError(f"{action.object_id} : point de passage « {label} » manquant")
 
 
-def _check_reach(point: Point, label: str) -> None:
+def _check_reach(point: Point, label: str, *, yaw_deg: float | None = None) -> None:
     radius = math.hypot(point.x, point.y)
     if not radius <= TOP_DOWN_MAX_RADIUS_M:
         raise ReachError(f"{label} : {radius * 100:.1f} cm, max {TOP_DOWN_MAX_RADIUS_M * 100:g} cm")
+    if settings.GRASP_MODE == "joints":
+        try:
+            vertical_path(point.x, point.y, APPROACH_Z, point.z, yaw_deg=yaw_deg)
+        except SafetyError as exc:
+            raise ReachError(f"{label} : {exc}") from exc
 
 
 def _driven_point(x: float, y: float) -> tuple[float, float]:
@@ -434,6 +438,8 @@ def _driven_point(x: float, y: float) -> tuple[float, float]:
     Le bout est ``TIP_OFFSET_M`` plus loin de la base que le point piloté, dans
     la direction du bras : même modèle que ``vision.calibration.fit_calibration``.
     """
+    if settings.GRASP_MODE == "joints":
+        return x, y
     reach = math.hypot(x, y)
     if reach <= TIP_OFFSET_M:
         raise SafetyError(f"cible trop proche de la base : {reach * 100:.1f} cm")

@@ -173,3 +173,21 @@ OREUS_MODEL = os.environ.get("OREUS_MODEL", "")
 
 # Délai d'attente d'une réponse du service du modèle, en secondes.
 OREUS_HTTP_TIMEOUT = float(os.environ.get("OREUS_HTTP_TIMEOUT", "30.0"))
+
+# --- Saisie cartésienne échantillonnée en cibles articulaires -----------------
+
+GRASP_MODE = os.environ.get("GRASP_MODE", "joints")
+if GRASP_MODE not in ("pose", "joints"):
+    raise ValueError("GRASP_MODE doit valoir pose ou joints")
+
+GRASP_MAX_TILT_DEG = float(os.environ.get("GRASP_MAX_TILT_DEG", "35"))
+GRASP_STEP_M = float(os.environ.get("GRASP_STEP_M", "0.015"))
+# Décalage signé du centre de prise ouvert le long de +X de gripper_frame_link.
+# Valeur initiale à mesurer pour GRIPPER_OPEN et la taille de cube utilisée.
+OPEN_JAW_OFFSET_M = float(os.environ.get("OPEN_JAW_OFFSET_M", "0"))
+if not 0 <= GRASP_MAX_TILT_DEG < 90:
+    raise ValueError("GRASP_MAX_TILT_DEG doit être compris entre 0 et 90° exclu")
+if not math.isfinite(GRASP_STEP_M) or GRASP_STEP_M <= 0:
+    raise ValueError("GRASP_STEP_M doit être un pas positif et fini")
+if not math.isfinite(OPEN_JAW_OFFSET_M):
+    raise ValueError("OPEN_JAW_OFFSET_M doit être fini")
