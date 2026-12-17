@@ -1,0 +1,443 @@
+"""Consigne en français vers un objectif structuré.
+
+Deux chemins, qui produisent le même ``Instruction`` :
+
+- ``parse_french`` comprend les phrases du défi sans réseau. C'est le
+  chemin utilisé tant qu'aucun modèle n'est branché.
+- ``parse_instruction`` interroge un modèle. Sa réponse doit être le JSON
+  d'``Instruction``. Un JSON invalide est redemandé une fois, puis rejeté.
+  Le modèle ne fournit jamais de coordonnées : ``Instruction`` les refuse.
+
+``detect_ambiguity`` compare ensuite l'objectif à la scène réelle.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import unicodedata
+from typing import Protocol
+
+from pydantic import ValidationError
+
+from agent.models import (
+    DestinationSelector,
+    Instruction,
+    ObjectSelector,
+    Rule,
+    Scene,
+    SceneObject,
+    SpatialRelation,
+)
+
+_COLOR_FR = {
+    "bleu": "blue",
+    "bleue": "blue",
+    "rouge": "red",
+    "jaune": "yellow",
+    "vert": "green",
+    "verte": "green",
+}
+_COLOR_TO_FR = {"blue": "bleu", "red": "rouge", "yellow": "jaune"}
+_SIZE_FR = {"grand": "large", "grande": "large", "petit": "small", "petite": "small"}
+_SIZE_TO_FR = {"large": "grand", "small": "petit"}
+_KNOWN_COLORS = {"blue", "red", "yellow"}
+
+_SCHEMA_HINT = """
+Réponds uniquement avec un JSON Instruction, sans coordonnées.
+action: move_object (un objet vers un plateau), pick_object (saisir, sans plateau),
+sort_objects (rules, et exceptions pour « sauf »).
+object: type cube|ball, color red|blue|yellow, size small|large, quantity one|all,
+spatial: closest_to | left_of | right_of | leftmost | rightmost | first | last,
+avec reference pour closest_to, left_of et right_of, et rank pour « le troisième ».
+destination: exactement un critère parmi color, same_color_as_object, relative_position left|right.
+Si la consigne est impossible ou ambiguë, remplis clarification_needed et omets la cible.
+""".strip()
+
+
+class LanguageModel(Protocol):
+    """Un modèle qui répond à un prompt. Aucun accès réseau n'est imposé ici."""
+
+    def complete(self, prompt: str) -> str: ...
+
+
+class InstructionParseError(ValueError):
+    """Le modèle n'a pas produit un JSON d'Instruction valide, même après un second essai."""
+
+
+def parse_instruction(
+    phrase: str,
+    model: LanguageModel | None = None,
+) -> Instruction:
+    """Transforme une consigne en objectif. Sans modèle, le parseur local est utilisé."""
+    if model is None:
+        return parse_french(phrase)
+    last_error = ""
+    for attempt in range(2):
+        prompt = _prompt(phrase, last_error if attempt else None)
+        raw = model.complete(prompt)
+        try:
+            return Instruction.model_validate(_load_json(raw))
+        except (ValidationError, json.JSONDecodeError, ValueError) as exc:
+            last_error = str(exc)
+    raise InstructionParseError(
+        f"JSON d'instruction invalide après 2 essais : {last_error}"
+    )
+
+
+def parse_french(phrase: str) -> Instruction:
+    """Parseur déterministe des consignes du défi et des précisions courtes."""
+    text = _normalize(phrase)
+    if not text:
+        raise InstructionParseError("consigne vide")
+
+    unknown = _unknown_color(text)
+    if unknown:
+        return Instruction(
+            action="move_object",
+            clarification_needed=f"Je ne vois pas de cube {unknown}.",
+        )
+
+    parsed = (
+        _sort_by_size(text)
+        or _sort_by_color(text)
+        or _sort_with_exception(text)
+        or _closest(text)
+        or _ordinal_left(text)
+        or _pick_or_move(text)
+    )
+    if parsed is None:
+        raise InstructionParseError(f"consigne non reconnue : {phrase.strip()}")
+    return parsed
+
+
+def detect_ambiguity(instruction: Instruction, scene: Scene) -> Instruction:
+    """Complète l'objectif avec une question si la scène ne le départage pas.
+
+    Une couleur inconnue, sans objet désigné, est renvoyée telle quelle.
+    Si l'objet est déjà désigné, la scène peut remplacer la question
+    (lequel des deux cubes) ou la retirer une fois que tout est tranché.
+    """
+    if instruction.clarification_needed and instruction.object is None:
+        return instruction
+
+    if instruction.action in ("move_object", "pick_object"):
+        found = _matching_objects(scene, instruction.object)
+        selector = instruction.object
+        assert selector is not None
+        needs_one = selector.quantity == "one" and selector.spatial is None
+        if not found:
+            return _ask(instruction, _missing_object(selector))
+        if needs_one and len(found) > 1:
+            return _ask(instruction, _which_object(found))
+        if instruction.action == "move_object":
+            if instruction.destination is None:
+                return _ask(instruction, "Où dois-je le déposer ?")
+            if not _matching_platforms(scene, instruction.destination, found):
+                return _ask(instruction, _missing_platform(instruction.destination))
+        if instruction.clarification_needed:
+            return instruction.model_copy(update={"clarification_needed": None})
+        return instruction
+
+    for rule in (*instruction.rules, *instruction.exceptions):
+        if rule.destination.same_color_as_object:
+            missing = _color_without_platform(scene, rule.object)
+            if missing:
+                return _ask(
+                    instruction,
+                    f"Je ne vois pas de plateau {_COLOR_TO_FR[missing]}.",
+                )
+        elif not _matching_platforms(scene, rule.destination, []):
+            return _ask(instruction, _missing_platform(rule.destination))
+    return instruction
+
+
+def _ask(instruction: Instruction, question: str) -> Instruction:
+    return instruction.model_copy(update={"clarification_needed": question})
+
+
+def _matching_objects(scene: Scene, selector: ObjectSelector | None) -> list[SceneObject]:
+    if selector is None:
+        return []
+    found = []
+    for obj in scene.objects:
+        if obj.type != selector.type:
+            continue
+        if selector.color is not None and obj.color != selector.color:
+            continue
+        if selector.size is not None and obj.size != selector.size:
+            continue
+        found.append(obj)
+    return found
+
+
+def _matching_platforms(scene: Scene, destination: DestinationSelector, objects: list[SceneObject]) -> bool:
+    if destination.same_color_as_object:
+        return all(
+            any(p.color == obj.color for p in scene.platforms)
+            for obj in objects
+            if obj.color is not None
+        )
+    if destination.relative_position is not None:
+        return len(scene.platforms) >= 1
+    return any(p.color == destination.color for p in scene.platforms)
+
+
+def _color_without_platform(scene: Scene, selector: ObjectSelector) -> str | None:
+    colors = {
+        obj.color
+        for obj in _matching_objects(scene, selector)
+        if obj.color is not None
+    }
+    present = {p.color for p in scene.platforms}
+    for color in sorted(colors):
+        if color not in present:
+            return color
+    return None
+
+
+def _missing_object(selector: ObjectSelector) -> str:
+    kind = "balle" if selector.type == "ball" else "cube"
+    parts = [kind]
+    if selector.size:
+        parts.insert(0, _SIZE_TO_FR[selector.size])
+    if selector.color:
+        parts.append(_COLOR_TO_FR[selector.color])
+    return f"Je ne vois aucun {' '.join(parts)}."
+
+
+def _which_object(found: list[SceneObject]) -> str:
+    sizes = {obj.size for obj in found}
+    colors = {obj.color for obj in found}
+    if colors == {"red"} and sizes == {"small", "large"}:
+        return "J'ai vu deux cubes rouges, un petit et un grand. Lequel dois-je déplacer ?"
+    details = ", ".join(_describe(obj) for obj in found)
+    return f"J'en vois plusieurs : {details}. Lequel dois-je prendre ?"
+
+
+def _describe(obj: SceneObject) -> str:
+    words = []
+    if obj.size:
+        words.append(_SIZE_TO_FR[obj.size])
+    words.append("balle" if obj.type == "ball" else "cube")
+    if obj.color:
+        words.append(_COLOR_TO_FR[obj.color])
+    return " ".join(words)
+
+
+def _missing_platform(destination: DestinationSelector) -> str:
+    if destination.color:
+        return f"Je ne vois pas de plateau {_COLOR_TO_FR[destination.color]}."
+    return "Je ne vois aucun plateau."
+
+
+def _prompt(phrase: str, previous_error: str | None) -> str:
+    retry = ""
+    if previous_error:
+        retry = f"\nTa réponse précédente a été refusée : {previous_error}\nRenvoie uniquement le JSON corrigé."
+    return f"{_SCHEMA_HINT}\n\nConsigne : {phrase.strip()}{retry}"
+
+
+def _load_json(raw: str) -> object:
+    text = raw.strip()
+    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL)
+    if fenced:
+        text = fenced.group(1)
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end < start:
+        raise ValueError("aucun objet JSON dans la réponse")
+    return json.loads(text[start : end + 1])
+
+
+def _normalize(phrase: str) -> str:
+    text = unicodedata.normalize("NFD", phrase.lower())
+    text = "".join(ch for ch in text if unicodedata.category(ch) != "Mn")
+    text = text.replace("'", "'").replace("'", " ")
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _unknown_color(text: str) -> str | None:
+    for word, color in _COLOR_FR.items():
+        if color not in _KNOWN_COLORS and re.search(rf"\b{word}\b", text):
+            return word
+    return None
+
+
+def _color(word: str | None) -> str | None:
+    if word is None:
+        return None
+    color = _COLOR_FR.get(word)
+    if color not in _KNOWN_COLORS:
+        return None
+    return color
+
+
+def _size(word: str | None) -> str | None:
+    if word is None:
+        return None
+    return _SIZE_FR.get(word)
+
+
+def _sort_by_color(text: str) -> Instruction | None:
+    if "tous les cubes" in text and "meme couleur" in text:
+        return Instruction(
+            action="sort_objects",
+            rules=[
+                Rule(
+                    object=ObjectSelector(quantity="all"),
+                    destination=DestinationSelector(same_color_as_object=True),
+                )
+            ],
+        )
+    if "par couleur" in text and "sauf" not in text:
+        return Instruction(
+            action="sort_objects",
+            rules=[
+                Rule(
+                    object=ObjectSelector(quantity="all"),
+                    destination=DestinationSelector(same_color_as_object=True),
+                )
+            ],
+        )
+    return None
+
+
+def _sort_by_size(text: str) -> Instruction | None:
+    match = re.search(
+        r"grands cubes sur le plateau (bleu|rouge|jaune).*"
+        r"petits sur (?:le plateau |le )?(bleu|rouge|jaune)",
+        text,
+    )
+    if not match:
+        return None
+    return Instruction(
+        action="sort_objects",
+        rules=[
+            Rule(
+                object=ObjectSelector(size="large", quantity="all"),
+                destination=DestinationSelector(color=_color(match.group(1))),
+            ),
+            Rule(
+                object=ObjectSelector(size="small", quantity="all"),
+                destination=DestinationSelector(color=_color(match.group(2))),
+            ),
+        ],
+    )
+
+
+def _sort_with_exception(text: str) -> Instruction | None:
+    if "sauf" not in text or "petits cubes" not in text:
+        return None
+    match = re.search(
+        r"sauf le (bleu|rouge|jaune) le plus a droite qui va sur le plateau (bleu|rouge|jaune)",
+        text,
+    )
+    if not match:
+        return None
+    return Instruction(
+        action="sort_objects",
+        rules=[
+            Rule(
+                object=ObjectSelector(size="small", quantity="all"),
+                destination=DestinationSelector(same_color_as_object=True),
+            )
+        ],
+        exceptions=[
+            Rule(
+                object=ObjectSelector(
+                    color=_color(match.group(1)),
+                    size="small",
+                    spatial=SpatialRelation(relation="rightmost"),
+                ),
+                destination=DestinationSelector(color=_color(match.group(2))),
+            )
+        ],
+    )
+
+
+def _closest(text: str) -> Instruction | None:
+    match = re.search(
+        r"(?:le plus pres|le plus proche) du cube (bleu|rouge|jaune)",
+        text,
+    )
+    if not match or "cube" not in text:
+        return None
+    target = re.search(r"cube (bleu|rouge|jaune)", text)
+    color = _color(target.group(1) if target else None)
+    return Instruction(
+        action="pick_object",
+        object=ObjectSelector(
+            color=color,
+            spatial=SpatialRelation(
+                relation="closest_to",
+                reference=ObjectSelector(color=_color(match.group(1))),
+            ),
+        ),
+    )
+
+
+def _ordinal_left(text: str) -> Instruction | None:
+    ranks = {"premier": 1, "deuxieme": 2, "troisieme": 3, "quatrieme": 4}
+    match = re.search(
+        r"(premier|deuxieme|troisieme|quatrieme) cube (bleu|rouge|jaune) "
+        r"a gauche du dernier (bleu|rouge|jaune)",
+        text,
+    )
+    if not match:
+        return None
+    return Instruction(
+        action="pick_object",
+        object=ObjectSelector(
+            color=_color(match.group(2)),
+            spatial=SpatialRelation(
+                relation="left_of",
+                rank=ranks[match.group(1)],
+                reference=ObjectSelector(
+                    color=_color(match.group(3)),
+                    spatial=SpatialRelation(relation="last"),
+                ),
+            ),
+        ),
+    )
+
+
+def _pick_or_move(text: str) -> Instruction | None:
+    size_word = r"(grand|grande|petit|petite)"
+    color_word = r"(bleu|bleue|rouge|jaune)"
+    described = re.search(
+        rf"(?:le|la)\s+(?:({size_word})\s+)?(?:cube\s+)?{color_word}",
+        text,
+    )
+    if described is None or "cube" not in text and "balle" not in text:
+        described = re.search(rf"(?:le|la)\s+({size_word})\s+cube\s+{color_word}", text)
+    if described is None:
+        return None
+
+    groups = [g for g in described.groups() if g]
+    size = next((_size(g) for g in groups if g in _SIZE_FR), None)
+    color = next((_color(g) for g in groups if g in _COLOR_FR), None)
+    kind = "ball" if "balle" in text else "cube"
+    selector = ObjectSelector(type=kind, color=color, size=size)
+
+    if text.startswith("prends") or text.startswith("prend ") or " prend " in f" {text} ":
+        return Instruction(action="pick_object", object=selector)
+
+    side = None
+    if "de droite" in text or "a droite" in text:
+        side = "right"
+    elif "de gauche" in text or "a gauche" in text:
+        side = "left"
+    tray = re.search(r"plateau (bleu|rouge|jaune)", text)
+    if side:
+        destination = DestinationSelector(relative_position=side)
+    elif tray:
+        destination = DestinationSelector(color=_color(tray.group(1)))
+    else:
+        return Instruction(
+            action="move_object",
+            object=selector,
+            clarification_needed="Où dois-je le déposer ?",
+        )
+    return Instruction(action="move_object", object=selector, destination=destination)

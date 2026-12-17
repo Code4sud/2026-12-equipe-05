@@ -19,6 +19,15 @@ Définis dans `agent/models.py` (Pydantic). Positions en mètres, repère `base_
 
 Un champ inconnu est refusé : un JSON du LLM qui invente des coordonnées échoue à la validation.
 
+## Compréhension des consignes
+
+`agent/nlp_parser.py` transforme une phrase en `Instruction`.
+
+- Sans modèle, `parse_instruction` comprend les consignes S1 à S7 en local.
+- Avec un objet qui a `complete(prompt) -> str`, la réponse doit être ce JSON. Un JSON invalide est redemandé une fois, puis rejeté.
+- `detect_ambiguity` compare l'objectif à la scène : objet absent, plateau absent, ou plusieurs cubes possibles. Dans ce dernier cas, rien ne doit bouger.
+- `agent/memory.py` garde la question. « le grand » ou « sur le plateau bleu » complète l'objectif en attente.
+
 ## Lancer le projet
 
 ```bash
