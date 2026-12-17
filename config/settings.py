@@ -106,5 +106,9 @@ LEFT_IS_POSITIVE_Y = os.environ.get("LEFT_IS_POSITIVE_Y", "1") != "0"
 # centre d'un plateau est considéré posé dessus (mètres).
 TRAY_HALF_SIZE = float(os.environ.get("TRAY_HALF_SIZE", "0.04"))
 
+# Écart entre deux cubes déposés sur un même plateau (mètres). Doit rester
+# inférieur à TRAY_HALF_SIZE pour que les dépôts décalés restent sur le plateau.
+DROP_SPACING = float(os.environ.get("DROP_SPACING", "0.03"))
+
 # Nombre maximal de replanifications après un échec, pour une même consigne.
 MAX_ATTEMPTS = int(os.environ.get("MAX_ATTEMPTS", "3"))
