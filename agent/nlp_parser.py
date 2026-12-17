@@ -108,6 +108,13 @@ def parse_french(phrase: str) -> Instruction:
         or _ordinal_left(text)
         or _pick_or_move(text)
     )
+    if parsed is None and (
+        "selon les regles annoncees" in text or text.startswith("execute le rangement")
+    ):
+        return Instruction(
+            action="sort_objects",
+            clarification_needed="Quelles règles dois-je appliquer pour ranger les objets ?",
+        )
     if parsed is None:
         raise InstructionParseError(f"consigne non reconnue : {phrase.strip()}")
     return parsed
@@ -472,3 +479,54 @@ def _pick_or_move(text: str) -> Instruction | None:
             clarification_needed="Où dois-je le déposer ?",
         )
     return Instruction(action="move_object", object=selector, destination=destination)
+
+
+def decrire_instruction(instruction: Instruction) -> str:
+    """Objectif lisible construit à partir des champs validés."""
+
+    def objet(selecteur: ObjectSelector) -> str:
+        balle = selecteur.type == "ball"
+        pluriel = selecteur.quantity == "all"
+        mots = ["les" if pluriel else ("la" if balle else "le")]
+        if selecteur.size:
+            mots.append(_size_word(selecteur.size, balle) + ("s" if pluriel else ""))
+        mots.append(("balle" if balle else "cube") + ("s" if pluriel else ""))
+        if selecteur.color:
+            couleur = _COLOR_TO_FR[selecteur.color]
+            mots.append(couleur + ("e" if balle and couleur == "bleu" else "") + ("s" if pluriel else ""))
+        if relation := selecteur.spatial:
+            libelle = {
+                "closest_to": "le plus près de", "left_of": "à gauche de", "right_of": "à droite de",
+                "leftmost": "le plus à gauche", "rightmost": "le plus à droite",
+                "first": "en premier", "last": "en dernier",
+            }[relation.relation]
+            if relation.rank:
+                libelle = f"(rang {relation.rank}) {libelle}"
+            mots.append(libelle)
+            if relation.reference:
+                mots.append(objet(relation.reference))
+        return " ".join(mots).replace("de le ", "du ").replace("de les ", "des ")
+
+    def plateau(destination: DestinationSelector) -> str:
+        if destination.color:
+            return f"sur le plateau {_COLOR_TO_FR[destination.color]}"
+        if destination.same_color_as_object:
+            return "sur le plateau de même couleur"
+        cote = "gauche" if destination.relative_position == "left" else "droite"
+        return f"sur le plateau de {cote}"
+
+    if instruction.action == "sort_objects" and instruction.rules:
+        regles = [f"{objet(regle.object)} {plateau(regle.destination)}" for regle in instruction.rules]
+        exceptions = [f"{objet(regle.object)} {plateau(regle.destination)}" for regle in instruction.exceptions]
+        resume = "Ranger " + ", puis ".join(regles)
+        if exceptions:
+            resume += ", sauf " + ", ".join(exceptions)
+        return resume + "."
+    if instruction.object is None:
+        return ""
+    cible = objet(instruction.object)
+    if instruction.action == "pick_object":
+        return f"Saisir {cible}."
+    if instruction.destination:
+        return f"Déposer {cible} {plateau(instruction.destination)}."
+    return f"Déplacer {cible}."

@@ -78,11 +78,12 @@ export function convertirToolLog({ index, name, arguments: args, result, error }
       return [];
     case "observe_scene":
     case "detect_objects":
-    case "repli_gemini":
       return [{ type: "observation", tool: name }];
-    case "repli_oreus":
-      // Le texte du backend choisit seulement le libellé, il n'est pas affiché.
-      return [{ type: "observation", tool: String(result).includes("Gemini") ? "repli_oreus_gemini" : name }];
+    case "appel_llm":
+      return [{
+        type: "observation", tool: name, fournisseur: args.fournisseur,
+        duree_ms: args.duree_ms, tokens: args.tokens?.total_tokens, error,
+      }];
     default:
       return [{ type: "observation", tool: "unknown" }];
   }

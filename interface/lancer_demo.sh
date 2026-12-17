@@ -30,15 +30,18 @@ for argument in "$@"; do
   esac
 done
 
-# Seules les variables OREUS_* et GEMINI_* sont lues dans .env, sans être affichées.
+# La configuration des modèles est lue dans .env, sans être affichée.
 # (.env n'est lu par aucun module Python, et n'est pas chargeable par `source`.)
 charger_modeles() {
   local fichier="$RACINE/.env" ligne nom valeur
   [[ -f "$fichier" ]] || return 0
   while IFS= read -r ligne || [[ -n "$ligne" ]]; do
-    [[ "$ligne" =~ ^[[:space:]]*((OREUS|GEMINI)_[A-Z_]+)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
+    [[ "$ligne" =~ ^[[:space:]]*(LLM_PROVIDERS|(OREUS|GEMINI)_[A-Z_]+)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
     nom=${BASH_REMATCH[1]}
     valeur=${BASH_REMATCH[3]}
+    if [[ "$nom" == LLM_PROVIDERS && ${LLM_PROVIDERS+x} ]]; then
+      continue
+    fi
     valeur=${valeur%"${valeur##*[![:space:]]}"} # espaces de fin
     if [[ "$valeur" =~ ^\"(.*)\"$ || "$valeur" =~ ^\'(.*)\'$ ]]; then
       valeur=${BASH_REMATCH[1]}
@@ -55,6 +58,7 @@ if [[ $MODE == backend ]]; then
   fi
   if [[ $AVEC_GEMINI -eq 0 ]]; then
     unset GEMINI_API_KEY
+    export LLM_PROVIDERS=""
   fi
   [[ -n "${OREUS_MODEL:-}" ]] && echo "Oreus : configuré." || echo "Oreus : désactivé."
   [[ -n "${GEMINI_API_KEY:-}" ]] && echo "Gemini (secours) : configuré." || echo "Gemini (secours) : désactivé."
@@ -100,10 +104,14 @@ ouvrir_terminal() {
     "$script" >/dev/null
 }
 
+configuration_llm=""
+if [[ ${LLM_PROVIDERS+x} ]]; then
+  printf -v configuration_llm 'LLM_PROVIDERS=%q ' "$LLM_PROVIDERS"
+fi
 option_oreus=""
 [[ $AVEC_OREUS -eq 0 ]] && option_oreus=" --sans-oreus"
 [[ $AVEC_GEMINI -eq 0 ]] && option_oreus=" --sans-llm"
-ouvrir_terminal "Backend agent :$PORT_BACKEND" "$(printf '%q' "$SCRIPT") --backend$option_oreus"
+ouvrir_terminal "Backend agent :$PORT_BACKEND" "$configuration_llm$(printf '%q' "$SCRIPT") --backend$option_oreus"
 ouvrir_terminal "Page :$PORT_PAGE" "python3 -m http.server $PORT_PAGE --bind 127.0.0.1"
 osascript -e 'tell application "Terminal" to activate' >/dev/null
 
