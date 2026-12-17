@@ -66,7 +66,10 @@ export function creerBackend(base, ui) {
   let echecs = 0;
   let index = 0;
   let mission = null;
+  let envoiConsigne = false;
+  let missionAttendue = null;
   let questionAffichee = null;
+  let indexQuestion = null;
   let demoAffichee = false;
   let empreintes = {};
 
@@ -79,11 +82,11 @@ export function creerBackend(base, ui) {
       reponse = await fetch(`${base}${route}`, {
         cache: "no-store",
         signal: signal ? AbortSignal.any([signal, delai]) : delai,
-        ...corps && {
+        ...(corps && {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(corps),
-        },
+        }),
       });
       donnees = await reponse.json();
     } catch (erreur) {
@@ -98,9 +101,62 @@ export function creerBackend(base, ui) {
     return donnees;
   }
 
+  async function envoyer(route, corps, libelle, messages = {}) {
+    try {
+      return await appeler(route, { corps });
+    } catch (erreur) {
+      ui.addMessage("system", `${libelle} : ${messages[erreur.statut] ?? erreur.message}`, "error");
+      return null;
+    }
+  }
+
+  function actualiserActivite() {
+    ui.setActiviteBackend(
+      envoiConsigne || missionAttendue !== null || mission?.running === true,
+      Boolean(questionAffichee),
+    );
+  }
+
+  async function envoyerConsigne(phrase) {
+    if (envoiConsigne) {
+      ui.addMessage("system", "Consigne non transmise : un envoi est déjà en cours.", "error");
+      return null;
+    }
+    envoiConsigne = true;
+    actualiserActivite();
+    const reponse = await envoyer("/ui/mission", { phrase }, "Consigne non transmise", {
+      400: "la consigne est vide.",
+      409: "une mission est déjà en cours.",
+    });
+    envoiConsigne = false;
+    if (reponse?.id != null && reponse.id !== mission?.id) missionAttendue = reponse.id;
+    actualiserActivite();
+    return reponse;
+  }
+
+  function envoyerReponse(texte) {
+    return envoyer("/ui/answer", { text: texte }, "Réponse non transmise", {
+      400: "la réponse est vide.",
+      409: "aucune question n’est en attente.",
+    });
+  }
+
+  async function arreter() {
+    try {
+      const reponse = await appeler("/ui/stop", { corps: {} });
+      if (reponse?.stopped !== true) throw new Error("confirmation absente");
+      ui.addMessage("system", "Arrêt confirmé par le backend.");
+      return true;
+    } catch (erreur) {
+      ui.addMessage("system", `Arrêt NON confirmé par le backend : ${erreur.message}`, "error");
+      return false;
+    }
+  }
+
   function reinitialiserMission() {
     demoAffichee = false;
     questionAffichee = null;
+    indexQuestion = null;
     empreintes = {};
     ui.resetMission();
   }
@@ -126,25 +182,32 @@ export function creerBackend(base, ui) {
     const resultat = STATUTS_RESULTAT.includes(etat.result?.status) ? etat.result : null;
     const question = resultat?.status === "clarification_needed"
       && typeof resultat.clarification_question === "string" ? resultat.clarification_question : null;
-    ui.setActiviteBackend(nouvelleMission.running === true, Boolean(question));
+    if (nouvelleMission.id === missionAttendue || debutMission || scenarioChange) missionAttendue = null;
+    mission = nouvelleMission;
 
     // Une démo garde la main sur l'affichage jusqu'à une activité réelle.
     if (demoAffichee && !debutMission && !scenarioChange && !nouvelleMission.running && !question && !relireJournal) {
-      mission = nouvelleMission;
+      actualiserActivite();
       return;
     }
     if (debutMission || scenarioChange || demoAffichee || relireJournal) reinitialiserMission();
-    mission = nouvelleMission;
 
     appliquerSiChange("scene", etat.scene, ui.setScene);
     appliquerSiChange("plan", etat.plan, ui.setPlan);
 
-    if (question !== questionAffichee) {
-      if (question) ui.awaitClarification(question);
+    const lignes = relireJournal ? [] : etat.journal
+      .filter((ligne) => Number.isSafeInteger(ligne?.index) && ligne.index >= index && ligne.index < etat.next)
+      .sort((a, b) => a.index - b.index);
+    const demande = question ? lignes.findLast((ligne) => ligne.name === "ask_clarification") : null;
+    const questionRepetee = demande && indexQuestion !== null && demande.index !== indexQuestion;
+    if (question !== questionAffichee || questionRepetee) {
+      if (question) ui.awaitClarification(question, envoyerReponse, [], { confirmerReponse: true });
       else ui.resolveClarification();
       questionAffichee = question;
       delete empreintes.result;
     }
+    indexQuestion = question ? (demande?.index ?? indexQuestion) : null;
+    actualiserActivite();
     appliquerSiChange("result", resultat, ui.setResult);
 
     // Les composants peuvent aussi écrire les pastilles. Le backend a le dernier mot.
@@ -156,9 +219,6 @@ export function creerBackend(base, ui) {
       return;
     }
 
-    const lignes = etat.journal
-      .filter((ligne) => Number.isSafeInteger(ligne?.index) && ligne.index >= index && ligne.index < etat.next)
-      .sort((a, b) => a.index - b.index);
     for (const ligne of lignes) {
       if (ligne.index < index) continue;
       convertirToolLog(ligne).forEach(ui.logEvent);
@@ -203,7 +263,7 @@ export function creerBackend(base, ui) {
   }
 
   return {
-    base, start, stop,
+    base, start, stop, envoyerConsigne, envoyerReponse, arreter,
     afficherDemo() { demoAffichee = true; },
   };
 }

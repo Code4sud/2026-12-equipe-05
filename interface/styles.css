@@ -204,6 +204,15 @@ button, input, select { font: inherit; color: inherit; }
 .msg-agent.msg-question .msg-bubble { border-left: 3px solid var(--warn); background: var(--warn-soft); }
 .msg-agent.msg-error .msg-bubble { border-left: 3px solid var(--err); background: var(--err-soft); }
 .msg-system { align-self: center; max-width: 100%; font-size: 12px; color: var(--text-3); }
+.msg-system.msg-error {
+  padding: 8px 10px;
+  border-left: 3px solid var(--err);
+  border-radius: var(--radius-sm);
+  background: var(--err-soft);
+  color: var(--err);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
 
 .msg-question .msg-bubble { min-width: 0; overflow-wrap: anywhere; }
 .answer-choices {
