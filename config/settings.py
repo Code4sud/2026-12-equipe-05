@@ -80,6 +80,11 @@ SETTLE_TIMEOUT = float(os.environ.get("SETTLE_TIMEOUT", "4.0"))
 GRIPPER_STEADY_DEG = float(os.environ.get("GRIPPER_STEADY_DEG", "0.3"))
 GRIPPER_STEADY_READS = int(os.environ.get("GRIPPER_STEADY_READS", "4"))
 GRIPPER_START_TIMEOUT = float(os.environ.get("GRIPPER_START_TIMEOUT", "3.0"))
+# Délai avant de juger qu'une commande de pince n'a rien fait. Constaté le
+# 17 décembre sur S1 seed 1, simulation ralentie : la fermeture a démarré après
+# plus de 3 s. Le bras a reculé en croyant la prise ratée, cube serré entre les
+# doigts, puis la reprise a saisi à vide à l'ancienne place.
+GRIPPER_DEPART_TIMEOUT = float(os.environ.get("GRIPPER_DEPART_TIMEOUT", "10.0"))
 
 # Noms des articulations manipulées par move_joints(), dans l'ordre.
 JOINT_NAMES = tuple(JOINT_LIMITS)

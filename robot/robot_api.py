@@ -22,6 +22,7 @@ from config.settings import (
     GRIPPER_LIMIT,
     GRIPPER_MIN_TRAVEL,
     GRIPPER_OPEN_TOLERANCE,
+    GRIPPER_DEPART_TIMEOUT,
     GRIPPER_START_TIMEOUT,
     GRIPPER_STEADY_DEG,
     GRIPPER_STEADY_READS,
@@ -356,7 +357,7 @@ class SandboxClient:
         Les indicateurs de mouvement de /state/robot passent à « occupé » avec
         retard et la pince met plusieurs secondes : on juge donc sur l'angle.
         Il se fige soit sur la cible, soit sur un objet tenu entre les mâchoires.
-        Sans aucun mouvement après GRIPPER_START_TIMEOUT, on rend l'angle tel quel.
+        Sans aucun mouvement après GRIPPER_DEPART_TIMEOUT, on rend l'angle tel quel.
         """
         began = time.monotonic()
         deadline = began + self.idle_timeout
@@ -377,7 +378,7 @@ class SandboxClient:
                 steady = 0
             if moved and steady >= GRIPPER_STEADY_READS:
                 return angle
-            if not moved and time.monotonic() - began >= GRIPPER_START_TIMEOUT:
+            if not moved and time.monotonic() - began >= GRIPPER_DEPART_TIMEOUT:
                 return angle
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"pince toujours en mouvement après {self.idle_timeout} s")

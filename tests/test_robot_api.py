@@ -15,6 +15,7 @@ def mode_idle(monkeypatch):
 @pytest.fixture(autouse=True)
 def fast_start_timeout(monkeypatch):
     monkeypatch.setattr(robot_api, "GRIPPER_START_TIMEOUT", 0.05)
+    monkeypatch.setattr(robot_api, "GRIPPER_DEPART_TIMEOUT", 0.05)
 
 
 class FakeSandbox(SandboxClient):
@@ -96,6 +97,24 @@ def test_closing_blocked_by_an_object_is_a_grasp():
     result = api.move_gripper(20.0)
     assert result["blocked"] is True
     assert result["gripper"] == 31.0
+
+
+def test_closing_that_starts_after_the_short_delay_is_still_a_grasp(monkeypatch):
+    # S1 seed 1, simulation ralentie : rien pendant plus de 3 s, puis la pince
+    # se ferme sur le cube. Ce n'est pas une commande restée sans effet.
+    import time
+
+    monkeypatch.setattr(robot_api, "GRIPPER_DEPART_TIMEOUT", 5.0)
+
+    class Lente(FakeSandbox):
+        def get_state(self):
+            time.sleep(0.02)
+            return super().get_state()
+
+    api = Lente(start=30.0, trajectory=[30.0] * 10 + [20.0, 17.5] + [17.5] * 8, http_status=500)
+    result = api.move_gripper(0.0)
+    assert result["blocked"] is True
+    assert result["gripper"] == 17.5
 
 
 def test_gripper_that_did_not_move_raises():
