@@ -95,3 +95,16 @@ GRIPPER_GRASP = float(os.environ.get("GRIPPER_GRASP", "20.0"))
 
 # Nombre maximal d'étapes acceptées par execute_plan().
 MAX_PLAN_STEPS = int(os.environ.get("MAX_PLAN_STEPS", "16"))
+
+# --- Planificateur (issue #9) ------------------------------------------------
+
+# Repère ROS base_link : +x devant le robot, +y à sa gauche. Si la caméra et
+# le jury lisent la scène dans l'autre sens, passer LEFT_IS_POSITIVE_Y=0.
+LEFT_IS_POSITIVE_Y = os.environ.get("LEFT_IS_POSITIVE_Y", "1") != "0"
+
+# Un objet dont le centre est à moins de cette distance horizontale du
+# centre d'un plateau est considéré posé dessus (mètres).
+TRAY_HALF_SIZE = float(os.environ.get("TRAY_HALF_SIZE", "0.04"))
+
+# Nombre maximal de replanifications après un échec, pour une même consigne.
+MAX_ATTEMPTS = int(os.environ.get("MAX_ATTEMPTS", "3"))
