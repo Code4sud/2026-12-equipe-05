@@ -23,53 +23,86 @@
   };
 
   const ui = window.AgentUI;
-  const fpsEl = document.getElementById("cam-fps");
+  const fpsLabel = document.getElementById("cam-fps");
 
   let live = true;
-  let fails = 0;
-  let frames = 0;
+  let failCount = 0;
+  let frameCount = 0;
 
   const feeds = [
-    { cam: "top", route: () => ROUTES.top_rgb, timer: null },
-    { cam: "gripper", route: () => ROUTES.gripper_rgb, timer: null },
+    { cam: "top", route: ROUTES.top_rgb, timer: null },
+    { cam: "gripper", route: ROUTES.gripper_rgb, timer: null },
   ];
 
+  // Met à jour la pastille et le badge API après chaque image.
+  // On ne passe en erreur qu'après plusieurs échecs de suite.
   function markConnection(ok) {
     if (ok) {
-      fails = 0;
+      failCount = 0;
       ui.setConnection("sandbox", "ok");
       ui.setSystem({ api: "connected" });
-    } else if (++fails >= FAILS_BEFORE_ERROR) {
+    } else {
+      failCount += 1;
+    }
+
+    const isDown = failCount >= FAILS_BEFORE_ERROR;
+    if (isDown) {
       ui.setConnection("sandbox", "error");
       ui.setSystem({ api: "disconnected" });
     }
-    document.querySelectorAll(".camera").forEach((f) => f.classList.toggle("is-stale", !ok && fails >= FAILS_BEFORE_ERROR));
-  }
 
-  function tick(feed) {
-    clearTimeout(feed.timer);
-    if (!live) return;
-    const started = performance.now();
-    const next = () => {
-      const wait = Math.max(0, INTERVAL_MS - (performance.now() - started));
-      feed.timer = setTimeout(() => tick(feed), wait);
-    };
-    ui.setCamera(feed.cam, `${BASE}${feed.route()}?t=${Date.now()}`, {
-      onload: () => { frames++; markConnection(true); next(); },
-      onerror: () => { markConnection(false); feed.timer = setTimeout(() => tick(feed), INTERVAL_MS * 4); },
+    // Image figée grisée tant que la sandbox ne répond plus.
+    document.querySelectorAll(".camera").forEach((figure) => {
+      figure.classList.toggle("is-stale", isDown);
     });
   }
 
-  function start() { live = true; feeds.forEach(tick); }
-  function stop() { live = false; feeds.forEach((f) => clearTimeout(f.timer)); }
+  // Demande une image, puis programme la suivante.
+  function requestFrame(feed) {
+    clearTimeout(feed.timer);
+    if (!live) return;
 
-  // Images par seconde, toutes caméras confondues
+    const startedAt = performance.now();
+    const url = `${BASE}${feed.route}?t=${Date.now()}`; // ?t= évite le cache
+
+    function scheduleNext(delayMs) {
+      feed.timer = setTimeout(() => requestFrame(feed), delayMs);
+    }
+
+    ui.setCamera(feed.cam, url, {
+      onload: () => {
+        frameCount += 1;
+        markConnection(true);
+        const elapsed = performance.now() - startedAt;
+        scheduleNext(Math.max(0, INTERVAL_MS - elapsed));
+      },
+      onerror: () => {
+        markConnection(false);
+        scheduleNext(INTERVAL_MS * 4); // on espace les essais si ça échoue
+      },
+    });
+  }
+
+  function start() {
+    live = true;
+    feeds.forEach(requestFrame);
+  }
+
+  function stop() {
+    live = false;
+    feeds.forEach((feed) => clearTimeout(feed.timer));
+  }
+
+  // Compteur d'images par seconde, toutes caméras confondues.
   setInterval(() => {
-    fpsEl.textContent = live ? `${frames.toFixed(0)} img/s` : "en pause";
-    frames = 0;
+    fpsLabel.textContent = live ? `${frameCount} img/s` : "en pause";
+    frameCount = 0;
   }, 1000);
 
-  document.getElementById("live-toggle").addEventListener("change", (e) => (e.target.checked ? start() : stop()));
+  document.getElementById("live-toggle").addEventListener("change", (event) => {
+    if (event.target.checked) start();
+    else stop();
+  });
 
   window.AgentCameras = { BASE, ROUTES, start, stop };
   start();
