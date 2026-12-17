@@ -36,7 +36,11 @@ def exclusivite():
 class ClientEssai(SandboxClient):
     """Refuse les ordres si la démo a pris la main depuis le début de l'essai."""
 
-    bloque = False
+    cause_blocage = None
+
+    @property
+    def bloque(self):
+        return self.cause_blocage is not None
 
     def get_state(self):
         try:
@@ -47,7 +51,8 @@ class ClientEssai(SandboxClient):
         try:
             return super().get_state()
         except SandboxError as exc:
-            self.bloque = exc.status_code == 500
+            if exc.status_code == 500 and not self.bloque:
+                self.cause_blocage = "Deux erreurs HTTP 500 consécutives sur /state/robot."
             raise
 
     def _request(self, method, path, **kwargs):
@@ -59,10 +64,10 @@ class ClientEssai(SandboxClient):
             reponse = super()._request(method, path, **kwargs)
         except SandboxError as exc:
             if path.startswith("/move/") and "START_STATE_INVALID" in str(exc):
-                self.bloque = True
+                self.cause_blocage = "MoveIt a refusé la position initiale (START_STATE_INVALID)."
             raise
         if path.startswith("/move/") and "START_STATE_INVALID" in reponse.text:
-            self.bloque = True
+            self.cause_blocage = "MoveIt a refusé la position initiale (START_STATE_INVALID)."
         return reponse
 
 
@@ -103,14 +108,13 @@ def debloquer(api, scenario, seed):
     import time
 
     print("Bras bloqué, réinitialisation de la sandbox.", flush=True)
-    api.bloque = False
     if not api.reset():
         raise SandboxError("Réinitialisation refusée.")
     limite = time.monotonic() + 120
     while time.monotonic() < limite:
         try:
             if api.is_connected():
-                api.bloque = False
+                api.cause_blocage = None
                 break
         except SandboxError:
             pass

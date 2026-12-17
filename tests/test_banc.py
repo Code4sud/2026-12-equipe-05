@@ -192,3 +192,41 @@ def test_chargement_refuse_rapporte_sans_mouvement(hors_ligne, monkeypatch):
     assert rapport["duree_s"] is None
     assert not hors_ligne.commandes
     assert [c["nom"] for c in rapport["captures"]] == ["01_fin"]
+
+
+@pytest.mark.parametrize("panne_persistante", [False, True])
+def test_reprise_unique_sur_la_meme_seed(hors_ligne, monkeypatch, panne_persistante):
+    api = hors_ligne
+    resets = []
+    ouvrir = api.move_gripper
+
+    def panne(gripper):
+        if not resets or panne_persistante:
+            api.bloque = True
+            api.cause_blocage = "Deux erreurs HTTP 500 consécutives sur /state/robot."
+            raise SandboxError("état indisponible")
+        return ouvrir(gripper)
+
+    def reset(client, scenario, seed):
+        resets.append((scenario, seed))
+        client.bloque = False
+        client.load_scenario(scenario, seed)
+
+    monkeypatch.setattr(api, "move_gripper", panne)
+    monkeypatch.setattr(api, "stop", lambda: None, raising=False)
+    monkeypatch.setattr(banc, "debloquer", reset)
+    rapport = banc.essai(api, "S1", 2, banc.CONSIGNES["S1"], True, True)
+    assert rapport["statut"] == ("failure" if panne_persistante else "success")
+    assert resets == [("S1", 2)] * (2 if panne_persistante else 1)
+    assert api.commandes.count(("S1", 2)) == len(resets) + 1
+    incident = rapport["interruption"]
+    assert "HTTP 500" in incident["cause"]
+    assert incident["dossier"] != rapport["dossier"]
+    assert (Path(incident["dossier"]) / "rapport.json").exists()
+
+
+@pytest.mark.parametrize("scenario", ["S8", "S9"])
+def test_consigne_ambigue_sans_mouvement(hors_ligne, scenario):
+    rapport = banc.essai(hors_ligne, scenario, 42, banc.CONSIGNES[scenario], False, True)
+    assert rapport["statut"] == "clarification_needed"
+    assert hors_ligne.commandes == [(scenario, 42)]

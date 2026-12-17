@@ -307,7 +307,11 @@ un verrou local commun et contrôle `mission.running` et `mission.loading`
 avant chaque POST. Un refus ou une démo inaccessible interdit la commande.
 Utiliser une seule sandbox à la fois. Après deux erreurs 500 consécutives
 sur l'état du robot ou un `START_STATE_INVALID`, le script réinitialise la
-sandbox et recharge la scène si son identifiant est connu.
+sandbox et recharge la scène si son identifiant est connu. En cas d'échec
+lié à ce blocage, le banc rejoue une seule fois la même seed. Le champ
+`interruption` du nouveau rapport conserve la cause, la durée et le chemin
+du premier essai. La moyenne par seed utilise le dernier essai et exclut
+le temps de réinitialisation.
 
 ```bash
 .venv/bin/python scripts/survol.py

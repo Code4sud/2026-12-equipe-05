@@ -9,6 +9,7 @@ from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from agent.agent import AgentError
 from agent.journal_mission import JournalMission, JournauxMissions
 from agent.llm import modeles_configures
 from agent.models import Instruction, MissionResult, ObjectSelector, Plan
@@ -83,6 +84,16 @@ class AgentBanc(_AgentInterface):
             self._arm_in_view = False
         return super()._verify_result()
 
+    def _attempt(self):
+        # Le bras qui masque le cube après une panne ne doit pas provoquer
+        # une nouvelle planification sur une scène devenue inexploitable.
+        try:
+            return super()._attempt()
+        except AgentError:
+            if self.robot.api.bloque:
+                raise RuntimeError(self.robot.api.cause_blocage) from None
+            raise
+
     def photo(self, nom):
         prefixe = f"{len(self.captures) + 1:02d}_{nom}"
         capture = photos(self.robot.api, self.dossier, prefixe)
@@ -105,15 +116,19 @@ class AgentBanc(_AgentInterface):
             self.etapes.append({"phase": phase, "etape": etape, "duree_s": duree})
             print(f"  {phase or 'bras'} / {etape}  {duree:g} s", flush=True)
         if phase == "pick":
-            cible = self.executed_plan.actions[action]
-            self.cube = next(o for o in self.scene_before.objects if o.id == cible.object_id)
-            self.cible = next(w.position for w in cible.waypoints if w.label == "saisie")
-            if etape == "open" and len(self.etapes) > 1 and self.etapes[-2]["etape"] == "approach":
-                self.photo("approche")
-            elif etape == "approach" and len(self.etapes) > 1 and self.etapes[-2]["etape"] == "open":
-                self.photo("reprise")
-            elif etape in ("close", "lift"):
-                self.photo("fermeture" if etape == "close" else "levee")
+            self._photo_etape(etape, action)
+
+    def _photo_etape(self, etape, action):
+        cible = self.executed_plan.actions[action]
+        self.cube = next(o for o in self.scene_before.objects if o.id == cible.object_id)
+        self.cible = next(w.position for w in cible.waypoints if w.label == "saisie")
+        precedente = self.etapes[-2]["etape"] if len(self.etapes) > 1 else None
+        if etape == "open" and precedente == "approach":
+            self.photo("approche")
+        elif etape == "approach" and precedente == "open":
+            self.photo("reprise")
+        elif etape in ("close", "lift"):
+            self.photo("fermeture" if etape == "close" else "levee")
 
 
 def texte_rapport(rapport):
@@ -122,6 +137,9 @@ def texte_rapport(rapport):
         rapport["explication"],
         rapport.get("cause") or "",
     ]
+    if "interruption" in rapport:
+        incident = rapport["interruption"]
+        lignes.append(f"Reprise après {incident['cause']} Voir {incident['dossier']}")
     for etape in rapport["etapes"]:
         lignes.append(f"{etape['phase'] or 'bras'} / {etape['etape']}  {etape['duree_s']} s")
     for photo in rapport["captures"]:
@@ -133,6 +151,20 @@ def texte_rapport(rapport):
 
 
 def essai(api, scenario, seed, consigne, saisie_seule, sans_llm):
+    rapport = _tentative(api, scenario, seed, consigne, saisie_seule, sans_llm)
+    if api.bloque:
+        debut = time.monotonic()
+        debloquer(api, scenario, seed)
+        if rapport["statut"] == "failure":
+            incident = {cle: rapport[cle] for cle in ("cause", "dossier", "duree_s")}
+            incident["reinitialisation_s"] = round(time.monotonic() - debut, 3)
+            rapport = _tentative(api, scenario, seed, consigne, saisie_seule, sans_llm, incident)
+            if api.bloque:
+                debloquer(api, scenario, seed)
+    return rapport
+
+
+def _tentative(api, scenario, seed, consigne, saisie_seule, sans_llm, incident=None):
     dossier = dossier_essai(f"{scenario}_seed{seed}")
     agent = AgentBanc(api, dossier, saisie_seule, sans_llm)
     journaux = JournauxMissions()
@@ -141,8 +173,11 @@ def essai(api, scenario, seed, consigne, saisie_seule, sans_llm):
     debut = time.monotonic()
     depart = None
     try:
-        charger(api, scenario, seed)
-        rapport["chargement_s"] = round(time.monotonic() - debut, 3)
+        if incident is None:
+            charger(api, scenario, seed)
+            rapport["chargement_s"] = round(time.monotonic() - debut, 3)
+        else:
+            rapport["interruption"] = incident  # scène déjà rechargée par debloquer
         if journaux.dossier:
             agent.trace = JournalMission(journaux, journaux.dossier, uuid4().hex, scenario, seed, consigne, None)
             rapport["journal"] = str(agent.trace.chemin)
@@ -162,8 +197,6 @@ def essai(api, scenario, seed, consigne, saisie_seule, sans_llm):
     resume = texte_rapport(rapport)
     (dossier / "rapport.txt").write_text(resume, encoding="utf-8")
     print(resume, flush=True)
-    if api.bloque:
-        debloquer(api, scenario, seed)
     return rapport
 
 
