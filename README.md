@@ -56,6 +56,10 @@ Une consigne de tri (`sort_objects`) passe par une boucle dédiée de l'agent (`
 
 Lancement : `python scripts/run_level2.py S3 --seed 1`. Le serveur MCP n'utilise pas encore cette boucle : `move_robot` y exécute le plan complet.
 
+### Grands cubes
+
+`GRASP_Z_LARGE` vaut -5 mm en mode `joints` : 20 mm sous le dessus du cube, 15 mm au-dessus de la table. Pris en biais, un grand cube présente jusqu'à 49 mm, plus que les 44 mm de la pince ouverte. La vision mesure donc l'orientation de sa face (`yaw_deg`) et le poignet s'aligne dessus. Les dépôts sont espacés de `DROP_SPACING_LARGE` (4 cm) dès qu'un grand cube est en jeu. Ces réglages sont calculés, **pas encore confirmés par une saisie dans Gazebo**.
+
 ## Agent de démo
 
 Le serveur observe la scène, puis demande au modèle de traduire la consigne en
@@ -193,7 +197,7 @@ Chaîne de calibration : `pixel (u, v) → profondeur → point caméra → base
 En mode `joints`, le planificateur refuse avant mouvement tout plan dont la
 cinématique inverse ne trouve pas un trajet d'approche et de descente. Le
 rayon horizontal du bout des mâchoires est aussi borné par
-`TOP_DOWN_MAX_RADIUS_M` (0,40 m par défaut) et par la boîte `WORKSPACE`.
+`TOP_DOWN_MAX_RADIUS_M` (0,41 m par défaut) et par la boîte `WORKSPACE`.
 En mode `pose`, la boîte s'applique au point piloté compensé.
 
 Mesures historiques avant recalibration. Rayons atteignables par la cinématique locale, échantillonnés tous les
@@ -273,7 +277,7 @@ joints. Portée historique avant correction d'ouverture et de hauteur, calculée
 | ±45° | 18,5 à 40,0 cm |
 | 60° | 17,5 à 39,0 cm |
 
-`TOP_DOWN_MAX_RADIUS_M` (0,40 m) reste un plafond. Un cube à moins de
+`TOP_DOWN_MAX_RADIUS_M` (0,41 m) reste un plafond, vérifié sur la pointe avancée par la compensation d'inclinaison. Un cube à moins de
 ~18–20 cm de la base est hors de portée par le dessus.
 
 ### Hauteur des petits cubes dans Gazebo

@@ -103,6 +103,8 @@ class Detection:
     on_tray: Optional[str] = None  # id du plateau sous l'objet
     partial: bool = False  # en partie caché : centre et taille peu fiables
     id: str = ""
+    # Deux coins voisins de la face supérieure, pour l'orientation (grands cubes).
+    face_edge: Optional[tuple[tuple[float, float], tuple[float, float]]] = None
 
 
 @dataclass
@@ -273,7 +275,22 @@ def _single_cube(color: str, top: np.ndarray, depth: Optional[np.ndarray]) -> De
         near, far = TOP_DEPTH_MM["large"]
         if near <= np.median(depth[top > 0]) <= far:
             size = "large"
-    return Detection("cube", color, u, v, area, size=size, partial=area < FACE_MIN_AREA_PX[size])
+    return Detection("cube", color, u, v, area, size=size, partial=area < FACE_MIN_AREA_PX[size],
+                     face_edge=_face_edge(top, size))
+
+
+def _face_edge(top: np.ndarray, size: str) -> Optional[tuple[tuple[float, float], tuple[float, float]]]:
+    """Un côté de la face supérieure d'un grand cube (deux pixels).
+
+    Un grand cube (35 mm) pris en biais présente jusqu'à 49 mm, plus que les
+    44 mm de la pince ouverte : elle doit s'aligner sur une face. Un petit cube
+    (25 mm) passe sous tous les angles, son réglage sans rotation est conservé.
+    """
+    if size != "large":
+        return None
+    contours, _ = cv2.findContours(top.astype(np.uint8), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    corners = cv2.boxPoints(cv2.minAreaRect(max(contours, key=cv2.contourArea)))
+    return tuple(map(float, corners[0])), tuple(map(float, corners[1]))
 
 
 # --- Détecteurs --------------------------------------------------------------
@@ -313,7 +330,8 @@ def detect_cubes(rgb: np.ndarray, depth: Optional[np.ndarray] = None) -> list[De
                     u, v = _centroid(part)
                     area = int(part.sum())
                     partial = area < FACE_MIN_AREA_PX[size]
-                    detections.append(Detection("cube", color, u, v, area, size=size, partial=partial))
+                    detections.append(Detection("cube", color, u, v, area, size=size, partial=partial,
+                                                face_edge=_face_edge(part, size)))
                 detections = detections or [_single_cube(color, top, depth)]
             for detection in detections:
                 if depth is not None:
@@ -382,6 +400,17 @@ def _object_position(obj: Detection, calibration: Calibration) -> Position:
     return Position(x=round(x, 4), y=round(y, 4), z=round(z, 4))
 
 
+def _face_yaw(obj: Detection, calibration: Calibration) -> Optional[float]:
+    """Orientation d'une face du cube dans ``base_link``, en degrés modulo 90."""
+    if obj.face_edge is None or obj.partial:
+        return None
+    (x0, y0, _), (x1, y1, _) = (
+        pixel_to_robot_at_height(u, v, TABLE_Z_M + OBJECT_HEIGHT_M[obj.size], calibration)
+        for u, v in obj.face_edge
+    )
+    return round(math.remainder(math.degrees(math.atan2(y1 - y0, x1 - x0)), 90), 2)
+
+
 def _tray_position(tray: TrayDetection, calibration: Calibration) -> Position:
     if tray.depth_m:
         x, y, _ = pixel_to_robot(tray.u, tray.v, tray.depth_m, calibration)
@@ -415,6 +444,7 @@ def observe(
                 position=_object_position(o, calibration) if calibration else None,
                 on_tray=o.on_tray,
                 partial=o.partial,
+                yaw_deg=_face_yaw(o, calibration) if calibration else None,
             )
             for o in sorted(objects, key=lambda o: o.id)
         ],

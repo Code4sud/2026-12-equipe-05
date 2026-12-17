@@ -38,6 +38,7 @@ from config import settings
 from config.settings import (
     APPROACH_Z,
     DROP_SPACING,
+    DROP_SPACING_LARGE,
     GRASP_Z_LARGE,
     GRASP_Z_SMALL,
     LEFT_IS_POSITIVE_Y,
@@ -394,20 +395,29 @@ def _plan_from_moves(moves: list[_Move], scene: Scene, skip_placed: bool) -> Pla
             if obj.id not in moving and _is_on(obj, tray)
         ]
 
+    # Dès qu'un grand cube est sur le plateau, les dépôts y sont plus espacés.
+    with_large = {
+        tray.id for tray in scene.platforms
+        if any(obj.size == "large" and obj.id not in moving and _is_on(obj, tray) for obj in scene.objects)
+    }
+
     actions = []
     for move in todo:
-        drop = _drop_point(move.tray, occupied[move.tray.id])
+        large = move.obj.size == "large" or move.tray.id in with_large
+        drop = _drop_point(move.tray, occupied[move.tray.id], DROP_SPACING_LARGE if large else DROP_SPACING)
         occupied[move.tray.id].append(drop)
+        if large:
+            with_large.add(move.tray.id)
         actions.append(_move_action(move.obj, move.tray, drop))
     return Plan(actions=actions)
 
 
-def _drop_point(tray: Platform, occupied: list[tuple[float, float]]) -> tuple[float, float]:
+def _drop_point(tray: Platform, occupied: list[tuple[float, float]], spacing: float) -> tuple[float, float]:
     """Premier emplacement libre du plateau, en partant du centre."""
     tx, ty = _xy(tray)
     for dx, dy in _DROP_SLOTS:
-        x, y = tx + dx * DROP_SPACING, ty + dy * DROP_SPACING
-        if all(math.hypot(x - ox, y - oy) >= DROP_SPACING * 0.9 for ox, oy in occupied):
+        x, y = tx + dx * spacing, ty + dy * spacing
+        if all(math.hypot(x - ox, y - oy) >= spacing * 0.9 for ox, oy in occupied):
             return x, y
     raise PlanningError(f"{tray.id} est plein : plus d'emplacement libre")
 
@@ -415,7 +425,7 @@ def _drop_point(tray: Platform, occupied: list[tuple[float, float]]) -> tuple[fl
 def _pick_action(obj: SceneObject) -> PlanAction:
     x, y = _xy(obj)
     grasp_z = _grasp_z(obj)
-    if (settings.GRASP_MODE == "joints" and obj.type == "cube" and obj.size == "small"
+    if (settings.GRASP_MODE == "joints" and obj.type == "cube"
             and obj.position.z is not None and grasp_z < obj.position.z <= settings.PLACED_TOP_Z_MAX):
         # La pince inclinée recule vers la base entre sa pointe et le haut
         # du cube. Avancer la pointe pour centrer les doigts à cette hauteur.

@@ -131,14 +131,18 @@ if GRASP_MODE not in ("pose", "joints"):
 GRASP_Z_SMALL = float(os.environ.get(
     "GRASP_Z_SMALL", "-0.010" if GRASP_MODE == "joints" else "0.035"
 ))
-GRASP_Z_LARGE = float(os.environ.get("GRASP_Z_LARGE", "0.060"))
+# Grand cube : dessus à +15 mm. À -5 mm, les doigts sont 20 mm sous la face
+# supérieure et 15 mm au-dessus de la table. À +60 mm, ils se fermaient à vide.
+GRASP_Z_LARGE = float(os.environ.get(
+    "GRASP_Z_LARGE", "-0.005" if GRASP_MODE == "joints" else "0.060"
+))
 
 # Altitude de dépôt : légèrement au-dessus du fond du plateau.
 PLACE_Z = float(os.environ.get("PLACE_Z", "0.045"))
 
 # Rayon horizontal du bout des mâchoires, avant compensation de TIP_OFFSET_M.
 # Voir README.md pour l'estimation géométrique et la marge retenue.
-TOP_DOWN_MAX_RADIUS_M = float(os.environ.get("TOP_DOWN_MAX_RADIUS_M", "0.40"))
+TOP_DOWN_MAX_RADIUS_M = float(os.environ.get("TOP_DOWN_MAX_RADIUS_M", "0.41"))
 if not math.isfinite(TOP_DOWN_MAX_RADIUS_M) or TOP_DOWN_MAX_RADIUS_M <= 0:
     raise ValueError("TOP_DOWN_MAX_RADIUS_M doit être un rayon positif et fini")
 
@@ -172,6 +176,8 @@ PLACED_TOP_Z_MAX = float(os.environ.get("PLACED_TOP_Z_MAX", "0.025"))
 # Écart entre deux cubes déposés sur un même plateau (mètres). Doit rester
 # inférieur à TRAY_HALF_SIZE pour que les dépôts décalés restent sur le plateau.
 DROP_SPACING = float(os.environ.get("DROP_SPACING", "0.03"))
+# Même écart quand un grand cube (3,5 cm) est en jeu : à 3 cm, ils se chevauchent.
+DROP_SPACING_LARGE = float(os.environ.get("DROP_SPACING_LARGE", "0.04"))
 
 # Distance entre le point piloté par /move/pose/manipulator et le bout des
 # mâchoires, dans la direction du bras (mètres). Mesurée par la calibration,
@@ -179,8 +185,8 @@ DROP_SPACING = float(os.environ.get("DROP_SPACING", "0.03"))
 _CALIBRATION = json.loads((Path(__file__).parent / "calibration.json").read_text(encoding="utf-8"))
 TIP_OFFSET_M = float(os.environ.get("TIP_OFFSET_M", _CALIBRATION["tip_offset_m"]))
 
-# Rangement (#12) : un objet qui a bougé de moins de cette distance entre deux
-# photos est considéré comme le même (mètres). Un cube fait 2,5 à 3,5 cm.
+# Rangement (#12) : un cube dont la taille apparente change (en partie caché) reste
+# le même s'il a bougé de moins de cette distance entre deux photos (mètres). Un cube fait 2,5 à 3,5 cm.
 SAME_OBJECT_RADIUS = float(os.environ.get("SAME_OBJECT_RADIUS", "0.03"))
 
 # Nombre maximal de replanifications après un échec, pour une même consigne.

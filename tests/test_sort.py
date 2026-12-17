@@ -289,3 +289,41 @@ def test_tracking_finds_a_cube_hidden_in_the_first_photo():
     assert sorted(c.vu.id for c in suivi.en_attente()) == [
         "cube_blue_1", "cube_blue_2", "cube_red_1", "cube_yellow_1",
     ]
+
+
+# --- Grands cubes -------------------------------------------------------------
+
+SCENES = Path(__file__).parent / "fixtures" / "scenes"
+
+
+@pytest.mark.parametrize("name", ["S2", "S4", "S7", "S9"])
+def test_large_cubes_fit_between_the_open_fingers(name):
+    """Sur les vraies images : hauteur dans le cube et largeur sous l'ouverture de 44 mm."""
+    seen, _, _ = observe(
+        decode_rgb((SCENES / f"{name}_rgb.png").read_bytes()),
+        decode_depth((SCENES / f"{name}_depth.png").read_bytes()),
+        load_calibration(),
+    )
+    large = [o for o in seen.objects if o.type == "cube" and o.size == "large" and not o.partial]
+    assert large
+    for obj in large:
+        assert obj.yaw_deg is not None and abs(obj.yaw_deg) < 3  # cubes alignés sur la table
+        plan = build_plan(Instruction(action="pick_object", object=ObjectSelector(color=obj.color, size="large")),
+                          seen.model_copy(update={"objects": [obj]}))
+        [pick] = to_controller_steps(plan, seen)
+        tip, axes = forward(
+            vertical_path(pick["x"], pick["y"], settings.APPROACH_Z, pick["z"], yaw_deg=pick["yaw_deg"])[-1]
+        )
+        assert -0.020 < tip[2] < 0.005  # au-dessus de la table, 1 cm au moins sous le dessus
+        skew = abs(math.remainder(math.degrees(math.atan2(axes[1, 0], axes[0, 0])) - obj.yaw_deg, 90))
+        width = 0.035 * (math.cos(math.radians(skew)) + math.sin(math.radians(skew)))
+        assert width < 2 * abs(settings.OPEN_JAW_OFFSET_M) - 0.005
+    assert all(o.yaw_deg is None for o in seen.objects if o.size == "small")  # réglage conservé
+
+
+def test_large_cubes_are_dropped_without_overlapping():
+    start = [cube(f"cube_red_{i}", "red", "large", y=y) for i, y in enumerate((0.14, 0.0, -0.14), 1)]
+    plan = build_plan(parse_instruction(PHRASES["S4"]), scene(start, trays=("red", "blue")))
+    drops = [w.position for a in plan.actions for w in a.waypoints if w.label == "dépôt"]
+    gaps = [max(abs(a.x - b.x), abs(a.y - b.y)) for i, a in enumerate(drops) for b in drops[i + 1:]]
+    assert min(gaps) >= 0.035
