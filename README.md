@@ -38,7 +38,7 @@ Un champ inconnu est refusé : un JSON du LLM qui invente des coordonnées écho
 - Plusieurs cubes sur un même plateau sont posés à des emplacements distincts, espacés de `DROP_SPACING` et libres de tout cube déjà présent.
 - Un objet ou un plateau sans position bloque le plan : sans calibration, gauche et droite n'ont pas de sens.
 - `validate_plan` refuse un objet absent, un objet déplacé deux fois ou un point de passage hors du volume de travail.
-- Le plan vise avec le bout des mâchoires. `to_controller_steps` produit les étapes `pick` et `place` de `robot_controller.execute_plan` et recule chaque cible de `TIP_OFFSET_M` (10,8 cm, lu dans `config/calibration.json`) vers la base, car le bras pilote un point en arrière de ce bout. `validate_plan` contrôle le volume de travail pour les deux points. Conséquence : un objet à moins d'environ 16 cm devant la base est refusé.
+- Le plan vise avec le bout des mâchoires. `to_controller_steps` produit les étapes `pick` et `place` de `robot_controller.execute_plan` et recule chaque cible de `TIP_OFFSET_M` (10,8 cm, lu dans `config/calibration.json`) vers la base, car le bras pilote un point en arrière de ce bout. `validate_plan` contrôle le volume de travail pour le point piloté seulement. Conséquence : un objet devant la base est accepté entre environ 16 et 46 cm.
 - Un objet ou un plateau `partial` (en partie caché) n'est jamais visé : son centre est faux. Le plan est refusé jusqu'à une nouvelle observation.
 - Un cube est « posé sur un plateau » si la vision a rempli `on_tray`. Sinon, la distance au centre décide (`TRAY_HALF_SIZE`, 5,3 cm).
 
@@ -66,7 +66,7 @@ Sans ces réglages, `make_model()` renvoie `None` et l'agent retombe sur `parse_
 
 ### En attente des modules voisins
 
-La vision (#4) est là (`vision/vision.py`, section suivante), mais pas encore branchée sur l'agent : il manque un `SceneObserver` qui lit les caméras de la sandbox et appelle `observe()`. Le vérificateur (#10) reste à écrire. `agent/perception.py` pose les deux protocoles, `SceneObserver.observe()` et `ResultVerifier.verify()` : l'agent reçoit l'objet par argument. `StaticSceneObserver` et `AlwaysSuccessVerifier` servent aux tests et à la démo sans bras.
+`CameraSceneObserver` lit les caméras de la sandbox et appelle `observe()`. Le serveur MCP l'utilise : `observe_scene` renvoie donc la scène réelle. `SCENE_FILE` remplace les caméras pour un essai sans bras. Le vérificateur (#10) reste à écrire. `StaticSceneObserver` et `AlwaysSuccessVerifier` servent aux tests.
 
 ## Vision et calibration
 
@@ -93,7 +93,7 @@ Les identifiants (`cube_blue_1`, `platform_red_1`…) sont numérotés de gauche
 
 Des cubes collés de même couleur sont séparés : la profondeur distingue petits et grands, puis la surface donne leur nombre. Vérifié sur des images synthétiques, avec un écart de 0 à 5 mm. Sans image de profondeur, un petit cube collé à un grand n'est pas reconnu.
 
-**Dégager le bras avant d'observer** : il cache des cubes et des bords de plateau. Ce qui reste visible est marqué `partial`.
+**Dégager le bras avant d'observer** : il cache des cubes et des bords de plateau. Ce qui reste visible est marqué `partial`. L'agent le fait après chaque dépôt et chaque échec de mouvement (`clear_view` : `SAFE_POSE`, puis base tournée de `OBSERVE_PAN_DEG`), jamais avant la première photo, car S9 interdit tout mouvement avant la réponse. Cette pose n'a pas encore été confirmée sur la sandbox.
 
 `object_in_gripper()` confirme la prise avec la caméra pince, dans la seule zone des mâchoires. À appeler après la remontée : pince basse, un cube resté juste sous l'ouverture peut encore tromper le test. Seuil provisoire, pas encore vérifié sur une vraie saisie.
 
@@ -119,6 +119,13 @@ Chaîne de calibration : `pixel (u, v) → profondeur → point caméra → base
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 pytest
+```
+
+S1 et S2, VPN connecté, sur deux seeds. Le verdict vient d'une nouvelle image :
+
+```bash
+python scripts/run_level1.py S1 --seed 1 --seed 2
+python scripts/run_level1.py S2 --seed 1 --seed 2
 ```
 
 ## Publier sur le site du hackathon

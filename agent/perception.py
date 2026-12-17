@@ -1,18 +1,10 @@
-"""Interfaces injectables de la vision (#4) et de la vérification (#10).
+"""Vision branchée sur l'agent, et vérificateur encore injectable.
 
-Ces deux modules ne sont pas encore sur ``main``. L'agent (#8) a besoin
-d'eux pour tourner, donc seules leurs signatures sont posées ici :
+- ``CameraSceneObserver`` lit les caméras de la sandbox et renvoie une ``Scene`` ;
+- ``ResultVerifier`` compare la scène finale à la consigne.
 
-- ``SceneObserver`` : renvoie une ``Scene`` remplie par la vision ;
-- ``ResultVerifier`` : compare la scène finale à la consigne et rend un
-  ``MissionResult``.
-
-Rien n'est implémenté : l'agent reçoit l'objet par argument. Un test
-injecte un faux observateur sur une scène fictive, la démo injectera la
-vraie vision dès qu'elle existe.
-
-``StaticSceneObserver`` sert uniquement aux tests et à la simulation : il
-renvoie la scène qu'on lui donne, sans appeler la sandbox.
+Le vérificateur (#10) n'est pas encore écrit. ``StaticSceneObserver`` et
+``AlwaysSuccessVerifier`` servent aux tests et à la simulation.
 """
 
 from __future__ import annotations
@@ -20,6 +12,8 @@ from __future__ import annotations
 from typing import Protocol
 
 from agent.models import Instruction, MissionResult, Scene
+from vision.calibration import Calibration, load_calibration
+from vision.vision import decode_depth, decode_rgb, observe
 
 
 class SceneObserver(Protocol):
@@ -32,6 +26,22 @@ class ResultVerifier(Protocol):
     """Ce que le vérificateur fournit : un verdict confronté à la consigne."""
 
     def verify(self, instruction: Instruction, scene: Scene) -> MissionResult: ...
+
+
+class CameraSceneObserver:
+    """Lit les caméras de la sandbox et renvoie la scène calibrée en mètres."""
+
+    def __init__(self, api: object, calibration: Calibration | None = None):
+        self._api = api
+        self._calibration = load_calibration() if calibration is None else calibration
+
+    def observe(self) -> Scene:
+        scene, _objects, _trays = observe(
+            decode_rgb(self._api.get_image("top_rgb")),
+            decode_depth(self._api.get_image("top_depth")),
+            self._calibration,
+        )
+        return scene
 
 
 class StaticSceneObserver:

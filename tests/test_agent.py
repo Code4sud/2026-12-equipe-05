@@ -22,7 +22,7 @@ from agent.models import MissionResult, Scene
 from agent.perception import AlwaysSuccessVerifier, StaticSceneObserver
 from agent.oreus import OreusError, OreusToolModel, chat_completions_url, make_model
 from config.settings import GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS
-from robot.robot_api import MotionFailedError
+from robot.robot_api import MotionFailedError, SandboxError
 
 
 # --- doublures ----------------------------------------------------------------
@@ -41,7 +41,7 @@ class FakeApi:
 
     @property
     def motions(self) -> list[tuple]:
-        return [c for c in self.calls if c[0] in ("move_pose", "move_gripper")]
+        return [c for c in self.calls if c[0] in ("move_pose", "move_gripper", "move_joints")]
 
     @property
     def gripper_values(self) -> list[float]:
@@ -55,6 +55,12 @@ class FakeApi:
 
     def move_gripper(self, gripper: float, wait: bool = True) -> dict:
         self.calls.append(("move_gripper", {"gripper": gripper}))
+        if self.fail_with:
+            raise self.fail_with
+        return {"success": True}
+
+    def move_joints(self, wait: bool = True, **targets: float) -> dict:
+        self.calls.append(("move_joints", targets))
         if self.fail_with:
             raise self.fail_with
         return {"success": True}
@@ -155,8 +161,8 @@ def test_s1_un_seul_plan_execute_pick_puis_place():
     moves = [entry for entry in agent.journal if entry.name == "move_robot"]
     assert len(moves) == 1, "exactement un plan doit être exécuté"
     assert moves[0].result["steps"] == ["pick", "place"]
-    # La pince se ferme pour saisir, puis s'ouvre pour déposer : pick avant place.
-    assert api.gripper_values == [GRIPPER_GRASP, GRIPPER_OPEN]
+    # La pince s'ouvre avant la descente, se ferme pour saisir, puis s'ouvre pour déposer : pick avant place.
+    assert api.gripper_values == [GRIPPER_OPEN, GRIPPER_GRASP, GRIPPER_OPEN]
     assert api.stops == 0
 
 
@@ -244,6 +250,71 @@ def test_une_nouvelle_tentative_est_tentee_apres_un_echec():
 
     observations = [entry for entry in agent.journal if entry.name == "observe_scene"]
     assert len(observations) == MAX_ATTEMPTS, "une nouvelle observation par tentative"
+
+
+class FlakyObserver:
+    """Caméra qui échoue aux lectures indiquées (1 = première) et note l'état du bras."""
+
+    def __init__(self, api: FakeApi, fail_on=(), scene: Scene = S1):
+        self.api, self.fail_on, self.scene = api, set(fail_on), scene
+        self.calls = 0
+        self.last_motion: list[str | None] = []
+
+    def observe(self) -> Scene:
+        self.calls += 1
+        self.last_motion.append(self.api.motions[-1][0] if self.api.motions else None)
+        if self.calls in self.fail_on:
+            raise SandboxError("GET /image/top/rgb -> HTTP 500")
+        return self.scene
+
+
+def test_le_bras_quitte_l_image_apres_chaque_mouvement():
+    api = FakeApi()
+    observer = FlakyObserver(api)
+    agent = Agent(api=api, observer=observer, verifier=FailingVerifier())
+
+    process_instruction("Dépose le cube bleu sur le plateau bleu", agent)
+
+    # Aucun ordre avant la première photo (règle de S9), bras tourné avant les autres.
+    assert observer.last_motion[0] is None
+    assert len(observer.last_motion) > 2
+    assert set(observer.last_motion[1:]) == {"move_joints"}
+
+
+def test_le_bras_est_degage_apres_un_echec_de_mouvement():
+    class FailsOnce(FakeApi):
+        def move_pose(self, x, y, z, wait=True):
+            super().move_pose(x, y, z)
+            if len(self.motions) == 3:  # descente vers le cube
+                raise MotionFailedError(status="aborted", error_message="MoveIt failed")
+
+    api = FailsOnce()
+    observer = FlakyObserver(api)
+    agent = Agent(api=api, observer=observer, verifier=AlwaysSuccessVerifier())
+
+    result = process_instruction("Dépose le cube bleu sur le plateau bleu", agent)
+
+    assert (result.status, result.attempts) == ("success", 2)
+    assert observer.last_motion == [None, "move_joints", "move_joints"]
+
+
+@pytest.mark.parametrize("fail_on", [(1,), (2,)])
+def test_une_erreur_de_camera_passagere_est_relue(fail_on):
+    api = FakeApi()
+    agent = Agent(api=api, observer=FlakyObserver(api, fail_on), verifier=AlwaysSuccessVerifier())
+    result = process_instruction("Dépose le cube bleu sur le plateau bleu", agent)
+    assert (result.status, result.attempts) == ("success", 1)
+
+
+@pytest.mark.parametrize("run", [process_instruction, run_agent])
+@pytest.mark.parametrize("first_failure", [1, 2])
+def test_une_camera_en_panne_donne_un_echec_explicite(run, first_failure):
+    api = FakeApi()
+    observer = FlakyObserver(api, range(first_failure, 100))
+    agent = Agent(api=api, observer=observer, verifier=AlwaysSuccessVerifier())
+    result = run("Dépose le cube bleu sur le plateau bleu", agent)
+    assert result.status == "failure"
+    assert "observation impossible" in result.last_error
 
 
 # --- outils refusés -----------------------------------------------------------
@@ -373,7 +444,7 @@ def test_run_agent_sans_modele_utilise_le_repli():
     result = run_agent("Dépose le cube bleu sur le plateau bleu", agent)
 
     assert result.status == "success"
-    assert api.gripper_values == [GRIPPER_GRASP, GRIPPER_OPEN]
+    assert api.gripper_values == [GRIPPER_OPEN, GRIPPER_GRASP, GRIPPER_OPEN]
 
 
 def test_ambiguite_coupe_la_boucle_modele():
