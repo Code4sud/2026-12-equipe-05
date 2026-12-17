@@ -1,10 +1,126 @@
 {
-  "description": "Points relevés le 2026-12-17 sur la sandbox (scène S5). Pose : /state/robot après POST /move/pose/manipulator. Pixel : bout des mâchoires dans l'image du dessus (pN_rgb.png), relevé à la main sur un agrandissement.",
+  "description": "Points relevés le 2026-12-17 sur la sandbox. Matin : scène S5, poses à x = 0,22 m. Après-midi : scène S1, poses à x = 0,16 et 0,22 m. Pose : /state/robot après POST /move/pose/manipulator. Pixel : bout des mâchoires dans l'image du dessus, repéré comme le point du bras le plus loin de la base puis vérifié sur un agrandissement. Les poses où la pince pointe vers le bas (pointe invisible) sont exclues.",
   "table_depth_m": 1.009,
   "table_z_m": -0.02,
   "points": [
-    {"image": "p2_rgb.png", "target": [0.22, -0.12, 0.06], "pose": [0.219, -0.115, 0.062], "tip_pixel": [804, 314]},
-    {"image": "p3_rgb.png", "target": [0.22, 0.00, 0.06], "pose": [0.223, -0.001, 0.058], "tip_pixel": [636, 298]},
-    {"image": "p4_rgb.png", "target": [0.22, 0.12, 0.06], "pose": [0.225, 0.121, 0.060], "tip_pixel": [455, 318]}
+    {
+      "image": "matin_p2_rgb.png",
+      "target": [
+        0.22,
+        -0.12,
+        0.06
+      ],
+      "pose": [
+        0.219,
+        -0.115,
+        0.062
+      ],
+      "tip_pixel": [
+        804,
+        314
+      ]
+    },
+    {
+      "image": "matin_p3_rgb.png",
+      "target": [
+        0.22,
+        0.0,
+        0.06
+      ],
+      "pose": [
+        0.223,
+        -0.001,
+        0.058
+      ],
+      "tip_pixel": [
+        636,
+        298
+      ]
+    },
+    {
+      "image": "matin_p4_rgb.png",
+      "target": [
+        0.22,
+        0.12,
+        0.06
+      ],
+      "pose": [
+        0.225,
+        0.121,
+        0.06
+      ],
+      "tip_pixel": [
+        455,
+        318
+      ]
+    },
+    {
+      "image": "apresmidi_p2_rgb.png",
+      "target": [
+        0.16,
+        0.12,
+        0.06
+      ],
+      "pose": [
+        0.1637,
+        0.1193,
+        0.0607
+      ],
+      "tip_pixel": [
+        459,
+        399
+      ]
+    },
+    {
+      "image": "apresmidi_p3_rgb.png",
+      "target": [
+        0.22,
+        -0.12,
+        0.06
+      ],
+      "pose": [
+        0.218,
+        -0.1189,
+        0.0584
+      ],
+      "tip_pixel": [
+        798,
+        321
+      ]
+    },
+    {
+      "image": "apresmidi_p4_rgb.png",
+      "target": [
+        0.22,
+        0.0,
+        0.06
+      ],
+      "pose": [
+        0.222,
+        -0.002,
+        0.0602
+      ],
+      "tip_pixel": [
+        633,
+        315
+      ]
+    },
+    {
+      "image": "apresmidi_p5_rgb.png",
+      "target": [
+        0.22,
+        0.12,
+        0.06
+      ],
+      "pose": [
+        0.2233,
+        0.1199,
+        0.0585
+      ],
+      "tip_pixel": [
+        469,
+        328
+      ]
+    }
   ]
 }

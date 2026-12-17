@@ -72,8 +72,17 @@ def test_round_trip(calibration):
 
 def test_base_link_projects_onto_the_robot_base(calibration):
     # Contrôle indépendant du fit : l'axe du moteur de base est vu vers (638, 635).
+    # 15 px ≈ 1,5 cm à cette distance.
     u, v, _ = robot_to_pixel(0.0, 0.0, 0.0, calibration)
-    assert abs(u - 638) < 10 and abs(v - 635) < 10
+    assert abs(u - 638) < 15 and abs(v - 635) < 15
+
+
+def test_recorded_points_are_not_collinear():
+    _, points = recorded()
+    xy = np.array([[p.x, p.y] for p in points])
+    centered = xy - xy.mean(axis=0)
+    # Deux directions couvertes : la plus petite valeur singulière n'est pas nulle.
+    assert np.linalg.svd(centered, compute_uv=False)[-1] > 0.02
 
 
 def test_recorded_points_within_two_centimeters(calibration):

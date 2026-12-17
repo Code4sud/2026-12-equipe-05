@@ -90,15 +90,16 @@ Chaîne de calibration : `pixel (u, v) → profondeur → point caméra → base
 
 - La caméra est à la verticale : la table donne 1009 mm sur toute l'image. Elle est à z = 0,989 m (1,009 − 0,02).
 - Focale f = 945 px, mesurée sur ~80 cubes (côté en pixels × profondeur / hauteur).
-- Axes : vers le haut de l'image = +x, vers la gauche = +y. Rotation résiduelle −1,2°, axe optique en (0,2815 ; −0,0054).
-- **Erreur résiduelle : 0,22 cm au maximum** sur 3 poses du bras. Contrôle indépendant : `base_link` se projette en (641, 629), sur l'axe du moteur de base visible dans l'image.
+- Axes : vers le haut de l'image = +x, vers la gauche = +y. Rotation résiduelle −2,5°, axe optique en (0,278 ; −0,004).
+- 7 poses du bras, non alignées (x = 0,16 et 0,22 m ; y de −0,12 à +0,12 m) : **erreur max 0,85 cm**. Points tenus à l'écart du réglage : la calibration du matin (3 points) prédit ceux de l'après-midi à **1,2 à 1,9 cm**. Contrôle indépendant : `base_link` se projette en (648, 625), à ~1 cm de l'axe du moteur de base vu dans l'image.
+- Limite : le bout des mâchoires n'est qu'un repère du point piloté. À pose égale, il bouge de ~17 px selon l'inclinaison de la pince. Les poses où la pince pointe vers le bas sont exclues (pointe invisible).
 - Protocole reproductible : `python scripts/calibrate.py capture <dossier>`, noter le pixel du bout des mâchoires, puis `python scripts/calibrate.py fit <dossier>/points.json --write`.
 
 À savoir pour le pick and place :
 
-- Le point piloté par `/move/pose/manipulator` et renvoyé par `/state/robot` est environ **11,8 cm en arrière du bout des mâchoires**.
+- Le point piloté par `/move/pose/manipulator` et renvoyé par `/state/robot` est environ **11 cm en arrière du bout des mâchoires** (ajusté : 10,8 cm).
 - `/kinematics/forward` ne donne pas la même pose que `/state/robot` pour les mêmes angles : 9,4 cm d'écart en x au repos.
-- Les 3 points de calibration sont tous à x ≈ 0,22 m. Il faut les compléter par des points à x = 0,16 et 0,28 dès que `/state/robot` répond de nouveau. Il est tombé en erreur 500 pendant la mesure du 17/12.
+- `/state/robot` tombe régulièrement en erreur 500 ; recharger un scénario le relance pour un temps. Pas encore de point à x = 0,28 m pour cette raison.
 
 ## Lancer le projet
 

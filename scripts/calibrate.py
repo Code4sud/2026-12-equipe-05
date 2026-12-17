@@ -43,23 +43,43 @@ GRID = [
 TABLE_Z_M = -0.02
 
 
+def _wait_ready(api, timeout: float = 120.0) -> bool:
+    """Attend un robot connecté et immobile. Faux si la sandbox ne revient pas."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            if api.is_connected() and api.is_idle():
+                return True
+        except Exception:
+            pass
+        time.sleep(2)
+    return False
+
+
 def capture(out_dir: Path) -> int:
     from robot.robot_api import MotionFailedError, SandboxClient, SandboxError
 
     out_dir.mkdir(parents=True, exist_ok=True)
     api = SandboxClient()
-    depth = decode_depth(api.get_image("top_depth"))
-    points = []
+    # Profondeur de la table sur un coin dégagé : donne la hauteur de la caméra.
+    table = depth_at(decode_depth(api.get_image("top_depth")), 250, 60, radius=10)
+    data = {"table_depth_m": table, "table_z_m": TABLE_Z_M, "points": []}
     for i, (x, y, z) in enumerate(GRID):
+        # La sandbox renvoie parfois 500 sur /state/robot : on attend qu'elle
+        # revienne plutôt que de perdre les poses déjà mesurées.
+        if not _wait_ready(api):
+            print(f"p{i} : sandbox indisponible, arrêt de la capture")
+            break
         try:
             api.move_pose(x, y, z)
-        except (MotionFailedError, ValueError) as exc:
+            time.sleep(0.5)
+            pose = api.get_state()["pose"]["data"]
+            image = api.get_image("top_rgb")
+        except (MotionFailedError, SandboxError, TimeoutError, ValueError) as exc:
             print(f"p{i} ({x}, {y}, {z}) : ignoré, {exc}")
             continue
-        time.sleep(0.5)
-        pose = api.get_state()["pose"]["data"]
-        (out_dir / f"p{i}_rgb.png").write_bytes(api.get_image("top_rgb"))
-        points.append(
+        (out_dir / f"p{i}_rgb.png").write_bytes(image)
+        data["points"].append(
             {
                 "image": f"p{i}_rgb.png",
                 "target": [x, y, z],
@@ -67,12 +87,9 @@ def capture(out_dir: Path) -> int:
                 "tip_pixel": None,
             }
         )
-        print(f"p{i} : pose atteinte {points[-1]['pose']}")
-    # Profondeur de la table sur un coin dégagé : donne la hauteur de la caméra.
-    table = depth_at(depth, 250, 60, radius=10)
-    data = {"table_depth_m": table, "table_z_m": TABLE_Z_M, "points": points}
-    (out_dir / "points.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
-    print(f"\n{len(points)} poses enregistrées dans {out_dir / 'points.json'}.")
+        (out_dir / "points.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+        print(f"p{i} : pose atteinte {data['points'][-1]['pose']}", flush=True)
+    print(f"\n{len(data['points'])} poses enregistrées dans {out_dir / 'points.json'}.")
     print("Renseigner tip_pixel pour au moins trois points non alignés, puis lancer fit.")
     try:
         api.move_pose(0.20, 0.0, 0.22)

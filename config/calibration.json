@@ -11,10 +11,14 @@
     "_source": "fx = côté de la face supérieure (px) x profondeur / hauteur du cube, mesuré sur ~80 cubes de S1 à S9 (24 px à 0,984 m pour 2,5 cm). Centre optique au centre de l'image (caméra Gazebo idéale)."
   },
   "extrinsics": {
-    "yaw_deg": -1.2,
-    "camera_position_m": [0.2815, -0.0054, 0.989],
+    "yaw_deg": -2.5,
+    "camera_position_m": [
+      0.2778,
+      -0.0039,
+      0.989
+    ],
     "_source": "Caméra à la verticale (profondeur de la table constante, 1009 mm). z = 1,009 m - 0,02 m (origine base_link 2 cm au-dessus de la table). Yaw et XY ajustés par fit_calibration() sur tests/fixtures/calibration/points.json."
   },
-  "tip_offset_m": 0.1175,
-  "residual_max_m": 0.0022
+  "tip_offset_m": 0.1075,
+  "residual_max_m": 0.0085
 }
