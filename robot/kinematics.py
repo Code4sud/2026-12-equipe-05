@@ -46,12 +46,17 @@ def _rotation(angle: float) -> complex:
     return cmath.rect(1, angle)
 
 
-def _tip_vector(roll: float, jaw_offset: float) -> tuple[complex, float]:
+def _tip_vector(roll: float, jaw_offset: float | None) -> tuple[complex, float]:
     u = _ROLL_ZERO - roll
-    x_axis = _JAW_X + jaw_offset
+    x_axis, y_axis = _JAW_X, _JAW_Y
+    if jaw_offset is not None:
+        # Le doigt fixe de la sandbox est au repère du service. L'ouverture
+        # déplace le centre le long de son axe X, presque Y dans l'URDF.
+        x_axis += float(_SERVICE_OFFSET[0]) + jaw_offset * math.cos(_SERVICE_ROLL)
+        y_axis += float(_SERVICE_OFFSET[1]) + jaw_offset * math.sin(_SERVICE_ROLL)
     return (
-        complex(_GRIPPER_LENGTH, -x_axis * math.cos(u) + _JAW_Y * math.sin(u)),
-        _LATERAL + x_axis * math.sin(u) + _JAW_Y * math.cos(u),
+        complex(_GRIPPER_LENGTH, -x_axis * math.cos(u) + y_axis * math.sin(u)),
+        _LATERAL + x_axis * math.sin(u) + y_axis * math.cos(u),
     )
 
 
@@ -69,7 +74,7 @@ def forward(
     pitch = lift + elbow + wrist
     if frame not in ("jaws", "urdf", "sandbox"):
         raise ValueError(f"repère inconnu : {frame}")
-    tip, lateral = _tip_vector(roll, jaw_offset if frame == "jaws" else 0)
+    tip, lateral = _tip_vector(roll, jaw_offset if frame == "jaws" else None)
     radial = (_SHOULDER + _UPPER_ARM * _rotation(-lift)
               + _FOREARM * _rotation(-lift - elbow) + tip * _rotation(-pitch))
     horizontal = complex(radial.real, lateral) * _rotation(-pan)
@@ -85,6 +90,7 @@ def forward(
     orientation = np.column_stack((jaw_axis, np.cross(approach, jaw_axis), approach))
     if frame == "sandbox":
         position += orientation @ _SERVICE_OFFSET
+    if frame != "urdf":
         c, s = math.cos(_SERVICE_ROLL), math.sin(_SERVICE_ROLL)
         orientation = orientation @ np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]])
     return position, orientation
@@ -107,7 +113,7 @@ def _pan_roll(
             return pan, roll, tip, radial
         relative_yaw = yaw + pan + alignment * math.pi / 2
         u = math.atan2(-math.sin(pitch) * math.sin(relative_yaw), math.cos(relative_yaw))
-        next_roll = math.remainder(_ROLL_ZERO - u, math.tau)
+        next_roll = math.remainder(_ROLL_ZERO + _SERVICE_ROLL - u, math.tau)
         if abs(math.remainder(next_roll - roll, math.tau)) < 1e-8:
             return pan, roll, tip, radial
         roll = next_roll

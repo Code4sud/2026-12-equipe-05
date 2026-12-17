@@ -137,8 +137,8 @@ if not math.isfinite(TOP_DOWN_MAX_RADIUS_M) or TOP_DOWN_MAX_RADIUS_M <= 0:
 # --- Pince (degrés, plage 0 à 94.9) ----------------------------------------
 # Valeurs provisoires : à mesurer sur la sandbox (butée ouverte / saisie ferme).
 
-GRIPPER_OPEN = float(os.environ.get("GRIPPER_OPEN", "60.0"))
-GRIPPER_GRASP = float(os.environ.get("GRIPPER_GRASP", "20.0"))
+GRIPPER_OPEN = float(os.environ.get("GRIPPER_OPEN", "30.0"))
+GRIPPER_GRASP = float(os.environ.get("GRIPPER_GRASP", "0.0"))
 
 # --- Garde-fous du plan -----------------------------------------------------
 
@@ -199,9 +199,9 @@ GRASP_MAX_TILT_DEG = float(os.environ.get("GRASP_MAX_TILT_DEG", "45"))
 # la verticale (interpolation articulaire, calculée sur 25 à 38 cm de portée) ;
 # chaque pas coûte ≈ 5 s de planification côté sandbox.
 GRASP_STEP_M = float(os.environ.get("GRASP_STEP_M", "0.06"))
-# Décalage signé du centre de prise ouvert le long de +X de gripper_frame_link.
-# Valeur initiale à mesurer pour GRIPPER_OPEN et la taille de cube utilisée.
-OPEN_JAW_OFFSET_M = float(os.environ.get("OPEN_JAW_OFFSET_M", "0"))
+# Décalage signé du centre de prise ouvert le long de +X du repère sandbox.
+# À 30°, écart de 56 px à 0,74 m entre les bouts des doigts, soit 44 mm.
+OPEN_JAW_OFFSET_M = float(os.environ.get("OPEN_JAW_OFFSET_M", "-0.022"))
 if not 0 <= GRASP_MAX_TILT_DEG < 90:
     raise ValueError("GRASP_MAX_TILT_DEG doit être compris entre 0 et 90° exclu")
 if not math.isfinite(GRASP_STEP_M) or GRASP_STEP_M <= 0:

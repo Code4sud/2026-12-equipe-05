@@ -182,3 +182,14 @@ def test_arret_sur_echec_d_un_pas_articulaire(mode_joints):
     with pytest.raises(MotionFailedError):
         execute_pick(robot, .27, -.06)
     assert [event for event, _ in robot.events] == ["joints", "pince", "joints", "stop"]
+
+
+@pytest.mark.parametrize("roll", [-30, 0, 60])
+def test_milieu_des_doigts_dans_le_repere_du_service(roll):
+    joints = dict(zip(settings.JOINT_NAMES, (20, -30, 40, 25, roll)))
+    doigt, axes = forward(joints, frame="sandbox")
+    milieu, rotation = forward(joints, jaw_offset=-.022)
+    assert milieu == pytest.approx(doigt - .022 * axes[:, 0], abs=1e-8)
+    assert rotation == pytest.approx(axes)
+    if roll == 0:
+        assert abs(axes[2, 0]) < .001  # fermeture transversale, même poignet incliné

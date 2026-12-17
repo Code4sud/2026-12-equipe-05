@@ -233,20 +233,17 @@ le repli, puis la mission se termine en échec. `GRASP_MODE=pose` utilise
 le pilotage cartésien historique pour
 l'approche, la descente et la remontée, avec le même contrôle avant levée.
 
-Pour le premier essai sur la sandbox, partir d'une cible à l'intérieur de
-l'enveloppe, par exemple (0,27 ; −0,06) m, avec un trajet dégagé. Vérifier le
-centrage sur un cube à `GRIPPER_OPEN` et régler `OPEN_JAW_OFFSET_M` en
-mètres, signé le long de l'axe +X de `gripper_frame_link` (axe de
-fermeture). La valeur initiale est zéro, à mesurer pour l'ouverture et la
-taille de cube utilisées. Ajuster `GRIPPER_GRASP` pour qu'une fermeture
-sur le cube s'arrête avant la consigne et contrôler le cadrage de la caméra
-pince à la hauteur de saisie. Vérifier ensuite `GRASP_Z_SMALL`,
-`GRASP_Z_LARGE`, `PLACE_Z` et `APPROACH_Z` sur les images de la
-sandbox. `GRASP_STEP_M` (0,015 m) fixe l'espacement maximal entre cibles
-et `GRASP_MAX_TILT_DEG` (45°) l'écart maximal à la verticale. Observer
-la trajectoire entre deux cibles articulaires et le dégagement de la pince,
-du cube et des autres objets. L'erreur de calibration de la vue du dessus
-reste de l'ordre de 1 à 2 cm.
+**Mesure des mâchoires dans Gazebo le 17 décembre.** Sur les vues du dessus,
+pince horizontale, le doigt fixe coïncide à quelques millimètres près avec
+le repère de `/kinematics/forward`. L’ouverture est transversale à roulis nul,
+le long de l’axe X de ce repère (rotation de 87,2564° par rapport à l’URDF).
+À 30°, les extrémités sont espacées de 56 px à 0,74 m de profondeur,
+soit 44 mm. On retient `GRIPPER_OPEN=30` et `OPEN_JAW_OFFSET_M=-0.022`.
+À 60°, l’espacement atteignait environ 82 mm et le doigt mobile sortait
+du champ de la caméra pince. À 20°, le passage intérieur restait de 28 mm,
+plus large qu’un petit cube de 25 mm. À 0°, il tombe à environ 2 mm.
+La consigne de fermeture `GRIPPER_GRASP=0` permet donc de tester le blocage
+avant la butée. Une fermeture sans blocage est un échec.
 
 **Réglages retenus pour la portée.** Avec l'approche à 12 cm et 35°
 d'inclinaison, le trajet complet n'était atteignable qu'entre 25 et 32 cm de
