@@ -10,7 +10,7 @@
    octets depuis la page. Il faudra passer par le backend (proxy). */
 
 (() => {
-  const DEFAULT_SANDBOX = "http://paiper-sandox.tail21cccc.ts.net:3012";
+  const DEFAULT_SANDBOX = SANDBOX_API_URL;
   const params = new URLSearchParams(location.search);
   const BASE = (params.get("sandbox") || DEFAULT_SANDBOX).replace(/\/$/, "");
   const INTERVAL_MS = Number(params.get("cam_ms")) || 500;
