@@ -5,7 +5,7 @@ import { initDemo, initialiserScenario, setMission, stopDemo, setActiviteBackend
 import {
   addMessage, awaitClarification, resolveClarification, resetChat, setInstructionHandler,
 } from "./components/chat.js";
-import { logEvent, resetJournal } from "./components/journal.js";
+import { logEvent, resetJournal, setJournalMission } from "./components/journal.js";
 import { setJoints } from "./components/joints.js";
 import { setPhase, setPlan, setActiveAction, completeAction, failAction, resetPlan } from "./components/plan.js";
 import { setResult, resetResult } from "./components/result.js";
@@ -45,6 +45,7 @@ const ui = {
   },
   resolveClarification,
   logEvent,
+  setJournalMission,
   setPhase,
   setScene,
   highlight,

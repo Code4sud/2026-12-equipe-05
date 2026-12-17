@@ -200,3 +200,10 @@ export function resetJournal() {
   $("#event-log").innerHTML = "";
   renderJournalMeta();
 }
+
+export function setJournalMission(base, missionId) {
+  const lien = $("#log-download");
+  lien.hidden = !missionId;
+  if (missionId) lien.href = `${base}/ui/log/${encodeURIComponent(missionId)}`;
+  else lien.removeAttribute("href");
+}

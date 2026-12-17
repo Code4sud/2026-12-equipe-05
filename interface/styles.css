@@ -178,6 +178,7 @@ button, input, select { font: inherit; color: inherit; }
   vertical-align: -1px;
 }
 .panel-meta { margin-left: auto; font-size: 12px; color: var(--text-3); }
+#log-download { color: var(--text-2); font-size: 12px; }
 .panel h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-3); }
 
 /* ---------- Conversation ---------- */

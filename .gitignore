@@ -11,3 +11,5 @@ Jay/
 
 # Configuration locale de l'interface (adresse sandbox)
 interface/config.local.js
+
+/logs/
