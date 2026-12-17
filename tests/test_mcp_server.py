@@ -2,10 +2,12 @@ import json
 
 from starlette.testclient import TestClient
 
+from pathlib import Path
+
 from agent.agent import Agent
 from agent.mcp_server import http_app
 from agent.models import Scene
-from agent.perception import AlwaysSuccessVerifier, StaticSceneObserver
+from agent.perception import AlwaysSuccessVerifier, CameraSceneObserver, StaticSceneObserver
 
 
 class FakeRobot:
@@ -58,6 +60,24 @@ def _rpc(client, method, params, request_id=1):
     )
     assert response.status_code == 200, response.text
     return response.json()
+
+
+class _Images:
+    def __init__(self, folder: Path):
+        self._folder = folder
+
+    def get_image(self, view: str) -> bytes:
+        name = "S1_rgb.png" if view == "top_rgb" else "S1_depth.png"
+        return (self._folder / name).read_bytes()
+
+
+def test_camera_observer_reads_the_s1_photo():
+    folder = Path(__file__).parent / "fixtures" / "scenes"
+    scene = CameraSceneObserver(_Images(folder)).observe()
+    colors = {obj.color for obj in scene.objects}
+    assert "blue" in colors
+    assert scene.platforms
+    assert all(obj.position is not None for obj in scene.objects)
 
 
 def test_missing_token_is_refused():

@@ -66,7 +66,7 @@ Sans ces réglages, `make_model()` renvoie `None` et l'agent retombe sur `parse_
 
 ### En attente des modules voisins
 
-La vision (#4) est là (`vision/vision.py`, section suivante), mais pas encore branchée sur l'agent : il manque un `SceneObserver` qui lit les caméras de la sandbox et appelle `observe()`. Le vérificateur (#10) reste à écrire. `agent/perception.py` pose les deux protocoles, `SceneObserver.observe()` et `ResultVerifier.verify()` : l'agent reçoit l'objet par argument. `StaticSceneObserver` et `AlwaysSuccessVerifier` servent aux tests et à la démo sans bras.
+`CameraSceneObserver` lit les caméras de la sandbox et appelle `observe()`. Le serveur MCP l'utilise : `observe_scene` renvoie donc la scène réelle. `SCENE_FILE` remplace les caméras pour un essai sans bras. Le vérificateur (#10) reste à écrire. `StaticSceneObserver` et `AlwaysSuccessVerifier` servent aux tests.
 
 ## Vision et calibration
 
@@ -119,6 +119,13 @@ Chaîne de calibration : `pixel (u, v) → profondeur → point caméra → base
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 pytest
+```
+
+S1 et S2, VPN connecté, sur deux seeds. Le verdict vient d'une nouvelle image :
+
+```bash
+python scripts/run_level1.py S1 --seed 1 --seed 2
+python scripts/run_level1.py S2 --seed 1 --seed 2
 ```
 
 ## Publier sur le site du hackathon
