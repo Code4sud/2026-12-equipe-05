@@ -18,6 +18,7 @@ from agent.models import (
 )
 from agent.planner import (
     PlanningError,
+    ReachError,
     _driven_point,
     build_plan,
     replan,
@@ -33,6 +34,7 @@ from config.settings import (
     PLACE_Z,
     SAFE_POSE,
     TIP_OFFSET_M,
+    TOP_DOWN_MAX_RADIUS_M,
     TRAY_HALF_SIZE,
 )
 from robot.robot_controller import execute_plan
@@ -68,7 +70,7 @@ S1 = Scene.model_validate(
             cube("c_blue", "blue", y=0.0),
             cube("c_yellow", "yellow", y=-0.10),
         ],
-        "platforms": [tray("t_blue", "blue", x=0.30, y=0.15)],
+        "platforms": [tray("t_blue", "blue", x=0.25, y=0.15)],
     }
 )
 
@@ -80,9 +82,9 @@ S2 = Scene.model_validate(
             cube("b_large", "blue", "large", x=0.20, y=0.12),
         ],
         "platforms": [
-            tray("t_red", "red", x=0.28, y=0.15),
+            tray("t_red", "red", x=0.24, y=0.15),
             tray("t_blue", "blue", x=0.28, y=0.0),
-            tray("t_yellow", "yellow", x=0.28, y=-0.15),
+            tray("t_yellow", "yellow", x=0.24, y=-0.15),
         ],
     }
 )
@@ -205,7 +207,7 @@ def test_s1_plan_has_the_full_pick_and_place():
     grasp = next(w for w in action.waypoints if w.label == "saisie")
     drop = next(w for w in action.waypoints if w.label == "dépôt")
     assert (grasp.position.x, grasp.position.y, grasp.position.z) == (0.2, 0.0, GRASP_Z_SMALL)
-    assert (drop.position.x, drop.position.y, drop.position.z) == (0.30, 0.15, PLACE_Z)
+    assert (drop.position.x, drop.position.y, drop.position.z) == (0.25, 0.15, PLACE_Z)
 
 
 def test_s2_large_cube_uses_the_large_grasp_height():
@@ -227,12 +229,12 @@ def test_s3_sort_skips_a_cube_already_on_its_tray():
     scene = Scene.model_validate(
         {
             "objects": [
-                cube("r1", "red", x=0.20, y=0.10),
+                cube("r1", "red", x=0.18, y=0.10),
                 cube("b_done", "blue", x=0.28, y=0.0),
                 cube("b2", "blue", x=0.20, y=-0.10),
             ],
             "platforms": [
-                tray("t_red", "red", x=0.28, y=0.15),
+                tray("t_red", "red", x=0.24, y=0.15),
                 tray("t_blue", "blue", x=0.28, y=0.0),
             ],
         }
@@ -254,13 +256,13 @@ def test_s4_sorts_by_size_not_by_cube_color():
     scene = Scene.model_validate(
         {
             "objects": [
-                cube("l_yellow", "yellow", "large", x=0.20, y=0.10),
+                cube("l_yellow", "yellow", "large", x=0.18, y=0.10),
                 cube("s_red", "red", "small", x=0.20, y=0.0),
                 cube("l_blue", "blue", "large", x=0.20, y=-0.10),
             ],
             "platforms": [
-                tray("t_red", "red", x=0.28, y=0.10),
-                tray("t_blue", "blue", x=0.28, y=-0.10),
+                tray("t_red", "red", x=0.25, y=0.10),
+                tray("t_blue", "blue", x=0.25, y=-0.10),
             ],
         }
     )
@@ -286,14 +288,14 @@ def test_s7_exception_is_removed_from_the_general_rule():
         {
             "objects": [
                 cube("b_left", "blue", x=0.20, y=0.10),
-                cube("b_right", "blue", x=0.20, y=-0.12),
+                cube("b_right", "blue", x=0.18, y=-0.12),
                 cube("r_small", "red", x=0.20, y=0.0),
                 cube("r_large", "red", "large", x=0.12, y=0.05),
             ],
             "platforms": [
-                tray("t_red", "red", x=0.28, y=0.15),
+                tray("t_red", "red", x=0.24, y=0.15),
                 tray("t_blue", "blue", x=0.28, y=0.0),
-                tray("t_yellow", "yellow", x=0.28, y=-0.15),
+                tray("t_yellow", "yellow", x=0.24, y=-0.15),
             ],
         }
     )
@@ -381,7 +383,8 @@ def test_tidy_scene_needs_no_action():
 # --- validation, contrôleur et replanification -------------------------------------
 
 
-def test_out_of_workspace_target_is_refused():
+def test_out_of_workspace_target_is_refused(monkeypatch):
+    monkeypatch.setattr("agent.planner.TOP_DOWN_MAX_RADIUS_M", 0.55)
     scene = Scene.model_validate(
         {
             "objects": [cube("far", "blue", x=0.50, y=0.0)],
@@ -418,9 +421,9 @@ def test_controller_steps_aim_with_the_jaw_tips():
     assert (pick["type"], pick["z"], pick["size"]) == ("pick", GRASP_Z_SMALL, "small")
     assert (place["type"], place["z"]) == ("place", PLACE_Z)
     assert (pick["x"], pick["y"]) == pytest.approx((0.2 - TIP_OFFSET_M, 0.0))
-    assert (place["x"], place["y"]) == pytest.approx(driven(0.30, 0.15))
+    assert (place["x"], place["y"]) == pytest.approx(driven(0.25, 0.15))
     # Le point piloté est en arrière du dépôt, à la distance calibrée.
-    assert math.hypot(0.30 - place["x"], 0.15 - place["y"]) == pytest.approx(TIP_OFFSET_M)
+    assert math.hypot(0.25 - place["x"], 0.15 - place["y"]) == pytest.approx(TIP_OFFSET_M)
 
 
 def test_tip_offset_matches_the_recorded_poses():
@@ -499,7 +502,7 @@ TWO_BLUES = Scene.model_validate(
             cube("b1", "blue", y=0.10),
             cube("b2", "blue", y=-0.10),
         ],
-        "platforms": [tray("t_blue", "blue", x=0.30, y=0.0)],
+        "platforms": [tray("t_blue", "blue", x=0.27, y=0.0)],
     }
 )
 
@@ -519,14 +522,14 @@ def test_cubes_on_the_same_tray_get_distinct_drop_points():
     first, second = _drops(plan)
     assert first != second
     for x, y in (first, second):
-        assert abs(x - 0.30) <= TRAY_HALF_SIZE and abs(y) <= TRAY_HALF_SIZE
+        assert abs(x - 0.27) <= TRAY_HALF_SIZE and abs(y) <= TRAY_HALF_SIZE
 
 
 def test_drop_avoids_a_cube_already_on_the_tray():
     scene = Scene.model_validate(
         {
-            "objects": [cube("on_tray", "red", x=0.30, y=0.0), cube("b1", "blue", y=0.10)],
-            "platforms": [tray("t_blue", "blue", x=0.30, y=0.0)],
+            "objects": [cube("on_tray", "red", x=0.27, y=0.0), cube("b1", "blue", y=0.10)],
+            "platforms": [tray("t_blue", "blue", x=0.27, y=0.0)],
         }
     )
     plan = build_plan(
@@ -534,7 +537,7 @@ def test_drop_avoids_a_cube_already_on_the_tray():
         scene,
     )
     [(x, y)] = _drops(plan)
-    assert (x, y) != (0.30, 0.0)
+    assert (x, y) != (0.27, 0.0)
 
 
 def test_tray_side_without_calibration_is_refused():
@@ -553,3 +556,36 @@ def test_replan_stops_after_max_attempts():
     assert replan(goal, S1, attempt=MAX_ATTEMPTS - 1).actions
     with pytest.raises(PlanningError, match="abandon"):
         replan(goal, S1, attempt=MAX_ATTEMPTS)
+
+@pytest.mark.parametrize("planifier", [build_plan, lambda goal, scene: replan(goal, scene, attempt=1)])
+def test_cube_distant_refuse_avant_compensation(planifier):
+    scene = Scene.model_validate({"objects": [cube("far", "blue", x=0.375, y=0.193)]})
+    goal = instruction(action="pick_object", object={"color": "blue"})
+
+    with pytest.raises(ReachError, match=r"cube hors de portée .*42[.]2 cm, max 30 cm"):
+        planifier(goal, scene)
+
+
+def test_portee_configurable_et_borne_inclusive(monkeypatch):
+    scene = Scene.model_validate({"objects": [cube("b", "blue", x=0.31)]})
+    goal = instruction(action="pick_object", object={"color": "blue"})
+
+    with pytest.raises(ReachError):
+        build_plan(goal, scene)
+    monkeypatch.setattr("agent.planner.TOP_DOWN_MAX_RADIUS_M", 0.31)
+    assert build_plan(goal, scene).actions
+
+
+def test_emplacement_de_depot_decale_hors_de_portee():
+    scene = Scene.model_validate({
+        "objects": [cube("b1", "blue"), cube("b2", "blue", y=0.10)],
+        "platforms": [tray("t_blue", "blue", x=TOP_DOWN_MAX_RADIUS_M)],
+    })
+    goal = instruction(
+        action="move_object",
+        object={"color": "blue", "quantity": "all"},
+        destination={"color": "blue"},
+    )
+
+    with pytest.raises(ReachError, match="dépôt hors de portée"):
+        build_plan(goal, scene)
