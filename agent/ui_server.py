@@ -7,9 +7,9 @@ Lancement depuis la racine du dépôt avec ``python -m agent.ui_server``.
 ``GEMINI_API_KEY`` (et ``GEMINI_MODEL``, défaut gemini-3.5-flash-lite) active un
 modèle de secours : Oreus d'abord, Gemini s'il tombe, puis le déterministe.
 
-GET /ui/state?since=n lit l'état et le journal depuis l'index n. Un
-chargement de scénario recrée l'agent et remet le journal à zéro : le
-client réinitialise son curseur quand next < since.
+GET /ui/state?since=n&messages_since=m lit l'état, le journal et les
+messages du modèle à partir des deux curseurs. Un chargement de scénario
+recrée l'agent et réinitialise les deux flux.
 POST /ui/scenario/{id} charge une scène, POST /ui/mission et /ui/answer
 lancent une mission en arrière-plan, POST /ui/stop demande l'arrêt.
 GET /ui/depth renvoie tel quel le PNG 16 bits de la profondeur, avec CORS :
@@ -28,10 +28,13 @@ un mouvement), ``unknown`` sinon.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import math
 import os
 import random
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -50,7 +53,7 @@ from agent.mcp_server import FileSceneObserver
 from agent.models import Instruction, MissionResult, Scene
 from agent.oreus import OreusError, OreusToolModel, make_model
 from agent.perception import AlwaysSuccessVerifier, ResultVerifier, SceneObserver
-from config.settings import SAFE_POSE, SCENARIO_IDS
+from config.settings import GRIPPER_LIMIT, JOINT_LIMITS, SAFE_POSE, SCENARIO_IDS
 from robot.robot_api import SandboxClient, SandboxError
 from verification import GraspChecker, SceneVerifier
 from vision import calibration, vision
@@ -272,11 +275,11 @@ class _ModeleLocal:
         outils_appeles = {ligne.name: ligne for ligne in self.agent.journal[self.debut:]}
         mouvement = outils_appeles.get("move_robot")
         if mouvement is not None and mouvement.error is not None:
-            return "Mouvement en échec."
+            return ""
         for nom in FallbackToolModel.SCRIPT:
             if nom not in outils_appeles:
                 return ToolCall(name=nom)
-        return "Mission terminée."
+        return ""
 
 
 class _ModeleSurveille:
@@ -303,7 +306,7 @@ class _ModeleSurveille:
         self.agent.robot.verifier_arret()
         resultat = self.agent.result
         if resultat is not None and resultat.status == "clarification_needed":
-            return resultat.clarification_question or "Précision demandée."
+            return ""
         try:
             decision = self.modele.next_step(history, tools)
             if not isinstance(decision, (str, ToolCall)):
@@ -377,6 +380,7 @@ class _Interface:
         self.agent = self._nouvel_agent()
         self.compteur = 0
         self.mission_id: str | None = None
+        self.debut_journal_mission = 0
         self.scenario: str | None = None
         self.seed: int | None = None
         self.thread_mission: threading.Thread | None = None
@@ -386,6 +390,10 @@ class _Interface:
         self.etat_arret: str | None = None
         # Créé à la première image : il ne passe ni par le contrôle d'arrêt de la mission ni par son verrou.
         self.api_images: SandboxClient | None = None
+        self.api_etat: SandboxClient | None = None
+        self.etat_robot: tuple[list[dict[str, Any]] | None, dict[str, float] | None] = (None, None)
+        self.tache_etat: asyncio.Task | None = None
+        self.prochaine_lecture_etat = 0.0
 
     def _nouvel_agent(self) -> _AgentInterface:
         # Le vérificateur et le contrôle de prise passent par _RobotMission :
@@ -405,24 +413,53 @@ class _Interface:
         if self.chargement or self.arrets_en_cours:
             raise HTTPException(409, "Une opération sur le robot est déjà en cours.")
 
+    def _lire_etat_robot(self) -> tuple[list[dict[str, Any]] | None, dict[str, float] | None]:
+        if self.api_etat is None:
+            self.api_etat = self.api_factory()
+        etat = self.api_etat.get_state()
+        angles = etat.get("joints", {}).get("data") or {}
+        limites = {**JOINT_LIMITS, "gripper": GRIPPER_LIMIT}
+        articulations = [
+            {"name": nom, "value": math.radians(angles[nom]),
+             "min": math.radians(minimum), "max": math.radians(maximum)}
+            for nom, (minimum, maximum) in limites.items()
+            if isinstance(angles.get(nom), (int, float)) and math.isfinite(angles[nom])
+        ]
+        pose = {
+            nom: valeur for nom, valeur in (etat.get("pose", {}).get("data") or {}).items()
+            if isinstance(valeur, (int, float)) and math.isfinite(valeur)
+        }
+        return articulations or None, pose or None
+
+    async def _rafraichir_etat_robot(self) -> None:
+        try:
+            self.etat_robot = await run_in_threadpool(self._lire_etat_robot)
+        except (SandboxError, AttributeError, KeyError, TypeError, ValueError):
+            self.etat_robot = (None, None)
+
     async def lire_etat(self, requete: Request) -> JSONResponse:
         try:
             since = int(requete.query_params.get("since", "0"))
+            messages_since = int(requete.query_params.get("messages_since", "0"))
         except ValueError as exc:
-            raise HTTPException(400, "Le curseur since doit être un entier positif ou nul.") from exc
-        if since < 0:
-            raise HTTPException(400, "Le curseur since doit être un entier positif ou nul.")
+            raise HTTPException(400, "Les curseurs doivent être des entiers positifs ou nuls.") from exc
+        if min(since, messages_since) < 0:
+            raise HTTPException(400, "Les curseurs doivent être des entiers positifs ou nuls.")
+
+        maintenant = time.monotonic()
+        if maintenant >= self.prochaine_lecture_etat and (self.tache_etat is None or self.tache_etat.done()):
+            self.prochaine_lecture_etat = maintenant + 0.5
+            self.tache_etat = asyncio.create_task(self._rafraichir_etat_robot())
 
         self._publier_fin_mission()
         en_mission = self.thread_mission is not None
         agent = self.agent
-        # Pendant un mouvement, l'agent périme sa photo (#10) : on affiche la
-        # dernière scène observée tant qu'aucune nouvelle n'est prise.
-        scene = agent.scene if agent.scene is not None else agent.scene_before
-        plan, resultat = agent.plan, agent.result
-        # Le thread de mission ajoute les lignes au journal. La copie donne un
-        # même instantané pour le calcul de next et le découpage de la réponse.
+        # Copier le journal avant de lire le plan, publié avant sa première étape.
         journal = agent.journal.copy()
+        messages = agent.messages.copy()
+        # La dernière photo reste affichée pendant le mouvement.
+        scene = agent.scene or agent.scene_before
+        plan, resultat = agent.executed_plan or agent.plan, agent.result
         en_mouvement = self.robot.en_mouvement
         if en_mission:
             etat_agent = "executing" if en_mouvement else "thinking"
@@ -444,6 +481,7 @@ class _Interface:
         return JSONResponse({
             "mission": {
                 "id": self.mission_id, "running": en_mission,
+                "journal_start": self.debut_journal_mission,
                 "scenario": self.scenario, "seed": self.seed,
                 # Chargement de scénario en cours : toute page ouverte bloque ses commandes.
                 "loading": self.chargement,
@@ -455,6 +493,10 @@ class _Interface:
             "scene": scene.model_dump(mode="json") if scene is not None else None,
             "plan": plan.model_dump(mode="json") if plan is not None else None,
             "result": resultat.model_dump(mode="json") if resultat is not None else None,
+            "joints": self.etat_robot[0],
+            "pose": self.etat_robot[1],
+            "messages": messages[messages_since:],
+            "messages_next": len(messages),
             "journal": [ligne.to_dict() for ligne in journal[since:]],
             "next": len(journal),
         })
@@ -492,6 +534,7 @@ class _Interface:
                     502, f"La sandbox n'a pas terminé le chargement du scénario. {str(exc) or type(exc).__name__}"
                 ) from exc
             self.agent = self._nouvel_agent()
+            self.debut_journal_mission = 0
             self.scenario, self.seed = scenario, seed
         finally:
             self.chargement = False
@@ -521,6 +564,7 @@ class _Interface:
         agent.attempts = 0
         self.compteur += 1
         self.mission_id = f"m{self.compteur}"
+        self.debut_journal_mission = len(agent.journal)
         self.erreur_mission = None
         thread = threading.Thread(
             target=self._executer_mission, args=(agent, phrase.strip()),

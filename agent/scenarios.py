@@ -41,6 +41,12 @@ def format_journal(agent: Agent) -> list[str]:
     lines = []
     for entry in agent.journal_dicts():
         detail = entry["error"] or _short(entry["result"])
+        if entry["name"] == "robot_step":
+            args = entry["arguments"]
+            statut = "échec" if entry["error"] else "terminé" if "start" in args else "début"
+            detail = f"{args['step']} · {args['target']} · {statut}"
+            if entry["error"]:
+                detail += f" : {entry['error']}"
         lines.append(f"{entry['index']:>2}  {entry['name']:<18} {detail}")
     return lines
 

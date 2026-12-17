@@ -38,6 +38,17 @@ export function filtrerSysteme(systeme) {
 export function convertirToolLog({ index, name, arguments: args, result, error }) {
   const id = `tool_${index}`;
   switch (name) {
+    case "robot_step":
+      if (Number.isSafeInteger(args?.start)) {
+        return [{
+          type: "command_result", command_id: `tool_${args.start}`, success: !error, error_message: error,
+        }];
+      }
+      return [{
+        type: "command", id, step: args.step,
+        tool: args.step === "verify_result" ? "verify_result" : "move_robot",
+        args: { cible: args.target },
+      }];
     case "move_robot":
     case "control_gripper":
       return [
@@ -91,6 +102,7 @@ export function creerBackend(base, ui) {
   let version = 0;
   let echecs = 0;
   let index = 0;
+  let indexMessage = 0;
   let mission = null;
   let envoiConsigne = false;
   let missionAttendue = null;
@@ -188,6 +200,7 @@ export function creerBackend(base, ui) {
     // Ignorer toute lecture lancée avant la confirmation du chargement.
     version += 1;
     index = 0;
+    indexMessage = 0;
     mission = { id: null, scenario: id, seed: resultat.seed };
     missionAttendue = null;
     reinitialiserMission();
@@ -235,7 +248,10 @@ export function creerBackend(base, ui) {
     const scenarioChange = mission && (
       mission.scenario !== nouvelleMission.scenario || mission.seed !== nouvelleMission.seed
     );
-    const relireJournal = etat.next < index || (scenarioChange && index > 0);
+    const agentRecree = scenarioChange || (mission?.id != null && nouvelleMission.id == null);
+    const relireJournal = etat.next < index || (agentRecree && index > 0);
+    const relireMessages = Number.isSafeInteger(etat.messages_next)
+      && (etat.messages_next < indexMessage || (agentRecree && indexMessage > 0));
     const resultat = STATUTS_RESULTAT.includes(etat.result?.status) ? etat.result : null;
     const question = resultat?.status === "clarification_needed"
       && typeof resultat.clarification_question === "string" ? resultat.clarification_question : null;
@@ -252,6 +268,7 @@ export function creerBackend(base, ui) {
       ui.initialiserScenario(nouvelleMission.scenario);
     }
 
+    appliquerSiChange("robot", [etat.joints, etat.pose?.z], ([joints, z]) => ui.setJoints(joints ?? [], z));
     appliquerSiChange("scene", etat.scene, ui.setScene);
     appliquerSiChange("plan", etat.plan, ui.setPlan);
 
@@ -273,17 +290,48 @@ export function creerBackend(base, ui) {
     // Les composants peuvent aussi écrire les pastilles. Le backend a le dernier mot.
     ui.setSystem(filtrerSysteme(etat.system));
 
+    if (relireMessages) {
+      indexMessage = 0;
+    } else if (Array.isArray(etat.messages) && Number.isSafeInteger(etat.messages_next)) {
+      for (const message of etat.messages) {
+        if (message.index >= indexMessage && message.index < etat.messages_next && typeof message.text === "string") {
+          ui.addMessage("agent", message.text);
+          indexMessage = message.index + 1;
+        }
+      }
+      indexMessage = etat.messages_next;
+    }
+
     // La réponse à l'ancien index peut omettre le début du nouveau journal.
     if (relireJournal) {
       index = 0;
       return;
     }
 
+    if (debutMission) ui.setPhase("understand");
     for (const ligne of lignes) {
       if (ligne.index < index) continue;
       convertirToolLog(ligne).forEach(ui.logEvent);
+      const missionCourante = ligne.index >= (nouvelleMission.journal_start ?? 0);
+      if (missionCourante && ligne.name === "robot_step") {
+        const { action, step, phase, start, last } = ligne.arguments;
+        if (Number.isSafeInteger(action)) {
+          if (start === undefined) {
+            if (action === 0 && step === "approach" && phase === "pick") ui.setPlan(etat.plan);
+            ui.setPhase("execute");
+            ui.setActiveAction(action, step);
+          } else if (ligne.error) {
+            ui.failAction(action);
+          } else if (last) {
+            ui.completeAction(action);
+          }
+        }
+      } else if (missionCourante && ligne.name === "verify_result") {
+        ui.setPhase("verify");
+      }
       index = ligne.index + 1;
     }
+    if (resultat?.status === "success") ui.setPhase("done");
     index = etat.next;
   }
 
@@ -292,7 +340,7 @@ export function creerBackend(base, ui) {
     lecture = new AbortController();
     const versionLue = version;
     try {
-      const etat = await appeler(`/ui/state?since=${index}`, { signal: lecture.signal });
+      const etat = await appeler(`/ui/state?since=${index}&messages_since=${indexMessage}`, { signal: lecture.signal });
       if (versionLue !== version) return;
       appliquerEtat(etat);
       echecs = 0;

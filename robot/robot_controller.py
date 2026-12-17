@@ -15,6 +15,8 @@ que d'enchaîner la commande suivante.
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+from functools import partial
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from config.settings import (
@@ -78,13 +80,15 @@ def _gripper(api: SandboxClient, value: float) -> None:
     api.move_gripper(gripper=value)
 
 
-def _run(api: SandboxClient, action, *args) -> None:
-    """Exécute une primitive ; en cas d'échec, stop() puis on remonte l'erreur."""
+def _run(api: SandboxClient, trace, observer, action, *args) -> Dict[str, Any]:
+    """Exécute et publie une primitive, puis arrête le robot en cas de panne."""
     try:
-        action(*args)
+        with observer(trace) if observer is not None else nullcontext():
+            action(*args)
     except _PLAN_BLOCKING:
         emergency_stop(api)
         raise
+    return trace
 
 
 # --- séquences de base ------------------------------------------------------
@@ -97,6 +101,8 @@ def execute_pick(
     z: Optional[float] = None,
     size: str = "small",
     approach_z: float = APPROACH_Z,
+    *,
+    observer=None,
 ) -> List[Dict[str, Any]]:
     """Saisit un objet en (x, y).
 
@@ -114,8 +120,7 @@ def execute_pick(
     trace: List[Dict[str, Any]] = []
 
     def step(name: str, detail: str, action, *args) -> None:
-        _run(api, action, *args)
-        trace.append({"action": name, "detail": detail})
+        trace.append(_run(api, {"action": name, "detail": detail}, observer, action, *args))
 
     step("approach", f"({x:.3f}, {y:.3f}, {approach_z:.3f})", _move, api, x, y, approach_z)
     # La pince peut être fermée : valeur par défaut, ou saisie interrompue.
@@ -133,14 +138,15 @@ def execute_place(
     z: Optional[float] = None,
     approach_z: float = APPROACH_Z,
     safe_pose: Sequence[float] = SAFE_POSE,
+    *,
+    observer=None,
 ) -> List[Dict[str, Any]]:
     """Dépose en (x, y) puis se replie vers la position de sécurité."""
     place_z = PLACE_Z if z is None else float(z)
     trace: List[Dict[str, Any]] = []
 
     def step(name: str, detail: str, action, *args) -> None:
-        _run(api, action, *args)
-        trace.append({"action": name, "detail": detail})
+        trace.append(_run(api, {"action": name, "detail": detail}, observer, action, *args))
 
     step("approach", f"({x:.3f}, {y:.3f}, {approach_z:.3f})", _move, api, x, y, approach_z)
     step("lower", f"({x:.3f}, {y:.3f}, {place_z:.3f})", _move, api, x, y, place_z)
@@ -150,52 +156,36 @@ def execute_place(
     return trace
 
 
-def clear_view(api: SandboxClient) -> None:
+def clear_view(api: SandboxClient, *, observer=None) -> None:
     """Sort le bras de l'image du dessus : il remonte, puis tourne sur le côté."""
     x, y, z = (float(v) for v in SAFE_POSE)
-    _run(api, _move, api, x, y, z)
+    _run(api, {"action": "retract", "detail": f"({x:.3f}, {y:.3f}, {z:.3f})"},
+         observer, _move, api, x, y, z)
     check_limits({"shoulder_pan": OBSERVE_PAN_DEG})
-    _run(api, lambda: api.move_joints(shoulder_pan=OBSERVE_PAN_DEG))
+    _run(api, {"action": "clear_view", "detail": {"shoulder_pan": OBSERVE_PAN_DEG}},
+         observer, lambda: api.move_joints(shoulder_pan=OBSERVE_PAN_DEG))
 
 
 # --- exécution d'un plan -----------------------------------------------------
 
 
-def _dispatch(api: SandboxClient, step_obj: Step) -> Dict[str, Any]:
+def _dispatch(api: SandboxClient, step_obj: Step, observer) -> Dict[str, Any]:
     """Joue une étape du plan et renvoie sa trace."""
     kind = _field(step_obj, "type")
     if kind not in STEP_TYPES:
         raise SafetyError(f"type d'étape inconnue : {kind!r} (attendu : {list(STEP_TYPES)})")
 
-    if kind == "home":
-        x, y, z = (float(v) for v in SAFE_POSE)
-        _run(api, _move, api, x, y, z)
-        return {"action": "home", "detail": f"({x:.3f}, {y:.3f}, {z:.3f})"}
+    if kind in ("home", "approach", "lower", "lift"):
+        if kind == "home":
+            x, y, z = (float(v) for v in SAFE_POSE)
+        else:
+            x, y, z = _xyz(step_obj, default_z=None if kind == "lower" else APPROACH_Z)
+        return _run(api, {"action": kind, "detail": f"({x:.3f}, {y:.3f}, {z:.3f})"},
+                    observer, _move, api, x, y, z)
 
-    if kind == "approach":
-        x, y, z = _xyz(step_obj, default_z=APPROACH_Z)
-        _run(api, _move, api, x, y, z)
-        return {"action": "approach", "detail": f"({x:.3f}, {y:.3f}, {z:.3f})"}
-
-    if kind == "lower":
-        x, y, z = _xyz(step_obj)
-        _run(api, _move, api, x, y, z)
-        return {"action": "lower", "detail": f"({x:.3f}, {y:.3f}, {z:.3f})"}
-
-    if kind == "lift":
-        x, y, z = _xyz(step_obj, default_z=APPROACH_Z)
-        _run(api, _move, api, x, y, z)
-        return {"action": "lift", "detail": f"({x:.3f}, {y:.3f}, {z:.3f})"}
-
-    if kind == "close":
-        value = float(_field(step_obj, "gripper", GRIPPER_GRASP))
-        _run(api, _gripper, api, value)
-        return {"action": "close", "detail": f"pince {value:.1f}°"}
-
-    if kind == "open":
-        value = float(_field(step_obj, "gripper", GRIPPER_OPEN))
-        _run(api, _gripper, api, value)
-        return {"action": "open", "detail": f"pince {value:.1f}°"}
+    if kind in ("close", "open"):
+        value = float(_field(step_obj, "gripper", GRIPPER_GRASP if kind == "close" else GRIPPER_OPEN))
+        return _run(api, {"action": kind, "detail": f"pince {value:.1f}°"}, observer, _gripper, api, value)
 
     if kind == "pick":
         x, y, _ = _xyz(step_obj, default_z=APPROACH_Z)
@@ -204,12 +194,13 @@ def _dispatch(api: SandboxClient, step_obj: Step) -> Dict[str, Any]:
             api, x, y,
             z=None if z is None else float(z),
             size=_field(step_obj, "size", "small"),
+            observer=observer,
         )
         return {"action": "pick", "detail": f"({x:.3f}, {y:.3f})", "steps": trace}
 
     if kind == "place":
         x, y, z = _xyz(step_obj, default_z=PLACE_Z)
-        trace = execute_place(api, x, y, z=z)
+        trace = execute_place(api, x, y, z=z, observer=observer)
         return {"action": "place", "detail": f"({x:.3f}, {y:.3f}, {z:.3f})", "steps": trace}
 
     # move_joints
@@ -218,11 +209,13 @@ def _dispatch(api: SandboxClient, step_obj: Step) -> Dict[str, Any]:
         raise SafetyError("étape move_joints sans articulations")
     check_limits(dict(joints))
     # move_joints ne prend que des mots-clés (une articulation par argument).
-    _run(api, lambda: api.move_joints(**{k: float(v) for k, v in joints.items()}))
-    return {"action": "move_joints", "detail": dict(joints)}
+    return _run(api, {"action": "move_joints", "detail": dict(joints)}, observer,
+                lambda: api.move_joints(**{k: float(v) for k, v in joints.items()}))
 
 
-def execute_plan(api: SandboxClient, plan: Union[Dict[str, Any], Sequence[Step]]) -> List[Dict[str, Any]]:
+def execute_plan(
+    api: SandboxClient, plan: Union[Dict[str, Any], Sequence[Step]], *, observer=None,
+) -> List[Dict[str, Any]]:
     """Joue un plan étape par étape, en s'arrêtant au premier échec.
 
     Accepte un dict {"steps": [...]} (contrat Plan de #2) ou une liste
@@ -239,7 +232,7 @@ def execute_plan(api: SandboxClient, plan: Union[Dict[str, Any], Sequence[Step]]
 
     trace: List[Dict[str, Any]] = []
     for index, step_obj in enumerate(steps):
-        entry = _dispatch(api, step_obj)
+        entry = _dispatch(api, step_obj, partial(observer, index) if observer is not None else None)
         entry["step"] = index
         trace.append(entry)
     return trace

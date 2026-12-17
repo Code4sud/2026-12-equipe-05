@@ -86,10 +86,12 @@ class OreusToolModel:
                 {"type": "function", "function": self._function(schema)}
                 for schema in (tools or TOOL_SCHEMAS)
             ],
-            "tool_choice": "auto",
+            "tool_choice": "none" if tools == [] else "auto",
         }
         message = self._post(payload)
 
+        content = message.get("content")
+        text = content.strip() if isinstance(content, str) else ""
         calls = message.get("tool_calls") or []
         if calls:
             call = calls[0]
@@ -97,8 +99,8 @@ class OreusToolModel:
             name = fn.get("name") or ""
             if not name:
                 raise OreusError("appel d'outil Oreus sans nom")
-            return ToolCall(name=name, arguments=_loads(fn.get("arguments")))
-        return str(message.get("content") or "").strip() or "Aucune décision."
+            return ToolCall(name=name, arguments=_loads(fn.get("arguments")), content=text)
+        return text
 
     # --- transport ----------------------------------------------------------
 

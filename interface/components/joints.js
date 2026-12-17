@@ -65,7 +65,11 @@ export function setJoints(joints, z = null) {
     motion.textContent = height > fromHeight ? "↑ Montée" : height < fromHeight ? "↓ Descente" : "Stable";
   }
 
-  const knownRows = joints.every((joint) => $(`#joints [data-joint="${joint.name}"]`));
+  if (joints.length === 0) {
+    $("#joints").innerHTML = '<li class="name">Articulations inconnues</li>';
+  }
+  const knownRows = $("#joints").querySelectorAll("[data-joint]").length === joints.length
+    && joints.every((joint) => $(`#joints [data-joint="${joint.name}"]`));
   if (!knownRows) renderJointRows(joints);
 
   const start = Object.fromEntries(
