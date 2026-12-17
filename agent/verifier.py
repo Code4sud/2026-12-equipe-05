@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from agent.models import Instruction, MissionResult, Scene, SceneObject
 from agent.planner import PlanningError, select_object, select_platform
-from config.settings import TRAY_HALF_SIZE
+from config.settings import PLACED_TOP_Z_MAX, TRAY_HALF_SIZE
 
 
 def verify_deposit(instruction: Instruction, scene: Scene) -> MissionResult:
@@ -20,6 +20,12 @@ def verify_deposit(instruction: Instruction, scene: Scene) -> MissionResult:
         tray = select_platform(instruction.destination, scene, objects[0])
     except PlanningError as exc:
         return _failure(str(exc))
+    for item in (*objects, tray):
+        if item.partial:
+            return _failure(f"{item.id} est en partie caché.")
+    for obj in objects:
+        if obj.position is not None and obj.position.z is not None and obj.position.z > PLACED_TOP_Z_MAX:
+            return _failure(f"{obj.id} n'est pas posé : son dessus est à z={obj.position.z:.3f} m.")
     placed = [obj for obj in objects if _on_tray(obj, tray)]
     if len(placed) != len(objects):
         missing = ", ".join(obj.id for obj in objects if obj not in placed)

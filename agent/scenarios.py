@@ -11,7 +11,8 @@ from agent.agent import Agent
 from agent.models import MissionResult
 from agent.perception import CameraSceneObserver
 from agent.verifier import verify_deposit
-from config.settings import SAFE_POSE
+from robot.robot_api import SandboxError
+from robot.robot_controller import clear_view
 
 
 PHRASES = {
@@ -31,8 +32,9 @@ def run_seed(api, scenario: str, seed: int, observer=None) -> tuple[MissionResul
     """Charge ``scenario`` avec ``seed``, observe, dépose, vérifie."""
     if scenario not in PHRASES:
         raise ValueError(f"scénario de niveau 1 inconnu : {scenario}")
-    api.load_scenario(scenario, seed)
-    api.move_pose(x=SAFE_POSE[0], y=SAFE_POSE[1], z=SAFE_POSE[2])
+    if not api.load_scenario(scenario, seed):
+        raise SandboxError(f"chargement de {scenario} (seed {seed}) refusé par la sandbox")
+    clear_view(api)
     agent = Agent(
         api=api,
         observer=observer or CameraSceneObserver(api),

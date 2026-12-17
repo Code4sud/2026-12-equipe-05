@@ -138,7 +138,10 @@ class _Bridge:
         """Enregistre la consigne avant le mouvement. Une question en attente bloque le bras."""
         with self._lock:
             if phrase.strip():
-                instruction = self._agent._read_consigne(phrase)  # noqa: SLF001
+                try:
+                    instruction = self._agent._read_consigne(phrase)  # noqa: SLF001
+                except AgentError as exc:
+                    raise RuntimeError(str(exc)) from exc
                 if instruction.clarification_needed:
                     result = self._agent.call_tool(
                         "ask_clarification",

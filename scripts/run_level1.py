@@ -5,7 +5,7 @@ Depuis la racine du dépôt, VPN Tailscale connecté :
     python scripts/run_level1.py S1 --seed 1 --seed 2
     python scripts/run_level1.py S2 --seed 1 --seed 2
 
-Le bras est d'abord relevé pour ne pas cacher les cubes. Le verdict vient
+Le bras est d'abord sorti de l'image pour ne pas cacher les cubes. Le verdict vient
 d'une nouvelle image, pas du succès du mouvement.
 """
 
@@ -36,7 +36,12 @@ def main() -> int:
     failed = False
     for seed in args.seed:
         print(f"\n=== {args.scenario}  seed {seed} ===")
-        result, agent = run_seed(api, args.scenario, seed)
+        try:
+            result, agent = run_seed(api, args.scenario, seed)
+        except (SandboxError, SafetyError, TimeoutError) as exc:
+            print(f"seed interrompue : {exc}")
+            failed = True
+            continue
         for line in format_journal(agent):
             print(line)
         print(result.status, "|", result.explanation)

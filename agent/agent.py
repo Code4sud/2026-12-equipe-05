@@ -47,7 +47,7 @@ from agent.planner import (
 )
 from config.settings import GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS
 from robot.robot_api import SandboxClient, SandboxError
-from robot.robot_controller import execute_plan
+from robot.robot_controller import clear_view, execute_plan
 from robot.safety import SafetyError, emergency_stop
 
 # Outils exposés au modèle, et rien d'autre.
@@ -88,6 +88,9 @@ GRIPPER_STATES = ("open", "closed")
 # MotionFailedError et NotReadyError sont des SandboxError côté client #3.
 _CONTROLLER_ERRORS = (SandboxError, TimeoutError, SafetyError)
 
+# Caméra injoignable, réponse non PNG, image ou scène illisible.
+_OBSERVATION_ERRORS = (SandboxError, TimeoutError, ValueError)
+
 _SYSTEM_PROMPT = """Tu pilotes un bras robotisé par outils interposés.
 Tu observes, tu choisis, tu commandes via move_robot et control_gripper, tu vérifies.
 Tu n'envoies jamais de coordonnées, d'angles, d'URL ou de requête HTTP : un plan
@@ -101,6 +104,10 @@ class AgentError(RuntimeError):
 
 class ToolRefused(AgentError):
     """Appel d'outil refusé : outil inconnu, argument interdit ou plan invalide."""
+
+
+class ObservationError(AgentError):
+    """La scène n'a pas pu être lue : caméra injoignable ou image illisible."""
 
 
 class ToolCall(BaseModel):
@@ -227,7 +234,9 @@ class Agent:
         self.result: MissionResult | None = None
         self.attempts = 0
         self.last_error: str | None = None
+        # Plans construits sur la scène courante : une nouvelle photo les périme.
         self._plans: dict[str, Plan] = {}
+        self._arm_in_view = False
 
     # --- journal -------------------------------------------------------------
 
@@ -288,8 +297,31 @@ class Agent:
 
     def _observe_scene(self) -> dict[str, Any]:
         """Relit la scène via la vision injectée (#4)."""
-        self.scene = self._observer.observe()
+        self.scene = None
+        self._plans.clear()
+        if self._arm_in_view:
+            self._clear_view()
+        try:
+            try:
+                self.scene = self._observer.observe()
+            except _OBSERVATION_ERRORS:
+                self.scene = self._observer.observe()  # erreur passagère : un second essai
+        except _OBSERVATION_ERRORS as exc:
+            raise ObservationError(f"observation impossible : {exc}") from exc
         return _scene_summary(self.scene)
+
+    def _clear_view(self) -> None:
+        """Sort le bras de l'image. Un échec est journalisé, puis retenté avant la photo suivante.
+
+        Appelé après un mouvement, jamais avant la première photo : une consigne
+        ambiguë ne doit provoquer aucun mouvement.
+        """
+        try:
+            clear_view(self._api)
+        except _CONTROLLER_ERRORS as exc:
+            self._log("clear_view", {}, error=f"échec du contrôleur, vue non dégagée : {exc}")
+        else:
+            self._arm_in_view = False
 
     def _detect_objects(self) -> dict[str, Any]:
         """Résumé des objets et plateaux. Le modèle ne reçoit pas d'image."""
@@ -304,12 +336,18 @@ class Agent:
         except PlanningError as exc:
             # Un plan refusé n'a encore rien envoyé : rien à arrêter.
             raise AgentError(f"plan refusé : {exc}") from exc
+        # Dès le premier ordre, la photo ne décrit plus la scène.
+        self.scene = None
+        self._arm_in_view = True
         try:
             trace = execute_plan(self._api, steps)
         except _CONTROLLER_ERRORS as exc:
             emergency_stop(self._api)
+            self._clear_view()
             self.last_error = str(exc)
             raise AgentError(f"échec du contrôleur : {exc}") from exc
+        if steps[-1]["type"] == "place":  # après une saisie seule, l'objet reste en place
+            self._clear_view()
         return {"executed": len(steps), "steps": [entry["action"] for entry in trace]}
 
     def _control_gripper(self, state: str) -> dict[str, Any]:
@@ -368,7 +406,7 @@ class Agent:
             if plan_id not in self._plans:
                 raise ToolRefused(f"plan inconnu : {plan_id!r}")
             return validate_plan(self._plans[plan_id], scene)
-        if self.plan is not None:
+        if self.plan is not None and self.plan_id in self._plans:
             return validate_plan(self.plan, scene)
         if self.instruction is None:
             raise AgentError("aucune consigne : aucun plan à exécuter")
@@ -388,6 +426,11 @@ class Agent:
     def _read_consigne(self, phrase: str) -> Instruction:
         """Consigne → objectif structuré, confronté à la scène réellement vue."""
         self.memory.add_user(phrase)
+        # Nouvelle consigne : ni l'ancien plan ni l'ancienne photo ne valent encore.
+        self.instruction = None
+        self.plan = None
+        self.plan_id = None
+        self.scene = None
         try:
             parsed = parse_instruction(phrase, self.parser)
         except InstructionParseError as exc:
@@ -419,7 +462,10 @@ class Agent:
         self.result = None
         self.last_error = None
         self.attempts = 0
-        instruction = self._read_consigne(phrase)
+        try:
+            instruction = self._read_consigne(phrase)
+        except ObservationError as exc:
+            return self._failure(str(exc))
 
         if instruction.clarification_needed:
             self.call_tool("ask_clarification", {"question": instruction.clarification_needed})
@@ -444,10 +490,13 @@ class Agent:
                 self.plan = replan(instruction, self.scene, self.attempts)
                 self.plan_id = _plan_key(self.plan)
                 self._plans[self.plan_id] = self.plan
-            except PlanningError as exc:
+            except (PlanningError, ObservationError) as exc:
                 self.last_error = str(exc)
 
-        reason = self.last_error or "mission non menée à son terme"
+        return self._failure(self.last_error or "mission non menée à son terme")
+
+    def _failure(self, reason: str) -> MissionResult:
+        self.last_error = reason
         self.result = MissionResult(
             status="failure",
             attempts=self.attempts,
@@ -467,7 +516,10 @@ class Agent:
         self.result = None
         self.last_error = None
         self.attempts = 0
-        instruction = self._read_consigne(phrase)
+        try:
+            instruction = self._read_consigne(phrase)
+        except ObservationError as exc:
+            return self._failure(str(exc))
 
         history: list[dict[str, Any]] = [
             {"role": "system", "content": _SYSTEM_PROMPT},
@@ -525,8 +577,10 @@ class Agent:
                         "content": f"refusé : {exc}",
                     }
                 )
+                if isinstance(exc, ObservationError):
+                    self.last_error = str(exc)
                 if decision.name in MOTION_TOOLS:
-                    self._recover_after_failure(exc)
+                    self._recover_after_failure()
 
         if self.result is None:
             reason = self.last_error or "aucun verdict reçu du vérificateur"
@@ -538,7 +592,7 @@ class Agent:
             )
         return self.result
 
-    def _recover_after_failure(self, exc: AgentError) -> None:
+    def _recover_after_failure(self) -> None:
         """Après un mouvement refusé ou un échec du contrôleur : nouvelle observation, nouveau plan."""
         if self.attempts == 0:
             self.attempts = 1
@@ -547,7 +601,10 @@ class Agent:
         self.attempts += 1
         self.plan = None
         self.plan_id = None
-        self._observe_scene()
+        try:
+            self.call_tool("observe_scene")
+        except ObservationError as exc:
+            self.last_error = str(exc)
 
 
 class FallbackToolModel:

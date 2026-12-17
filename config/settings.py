@@ -77,6 +77,11 @@ SAFE_POSE = (
     float(os.environ.get("SAFE_Z", "0.22")),
 )
 
+# Rotation de la base (degrés) pour sortir le bras de l'image du dessus. À
+# SAFE_POSE il cache le centre de la table ; tourné sur le côté, il passe
+# derrière la zone des objets. À confirmer sur une vraie image.
+OBSERVE_PAN_DEG = float(os.environ.get("OBSERVE_PAN_DEG", "90.0"))
+
 # Altitude de passage au-dessus d'un objet ou d'un plateau.
 APPROACH_Z = float(os.environ.get("APPROACH_Z", "0.12"))
 
@@ -109,6 +114,10 @@ LEFT_IS_POSITIVE_Y = os.environ.get("LEFT_IS_POSITIVE_Y", "1") != "0"
 # côté à 1,007 m, soit 5,3 cm de demi-côté. Ne sert que si la vision n'a pas
 # déjà rempli ``on_tray``.
 TRAY_HALF_SIZE = float(os.environ.get("TRAY_HALF_SIZE", "0.053"))
+
+# Hauteur maximale du dessus d'un objet posé (mètres, base_link). Mesuré :
+# environ 0,005 (petit cube) et 0,015 (grand). Au-delà, il est encore tenu.
+PLACED_TOP_Z_MAX = float(os.environ.get("PLACED_TOP_Z_MAX", "0.025"))
 
 # Écart entre deux cubes déposés sur un même plateau (mètres). Doit rester
 # inférieur à TRAY_HALF_SIZE pour que les dépôts décalés restent sur le plateau.

@@ -1,11 +1,12 @@
 import json
 
+import pytest
 from starlette.testclient import TestClient
 
 from pathlib import Path
 
 from agent.agent import Agent
-from agent.mcp_server import http_app
+from agent.mcp_server import _Bridge, http_app
 from agent.models import Scene
 from agent.perception import AlwaysSuccessVerifier, CameraSceneObserver, StaticSceneObserver
 
@@ -19,6 +20,9 @@ class FakeRobot:
 
     def move_gripper(self, gripper, wait=True):
         self.moves.append(("gripper", gripper))
+
+    def move_joints(self, wait=True, **targets):
+        self.moves.append(("joints", targets))
 
     def stop(self):
         self.moves.append("stop")
@@ -118,3 +122,35 @@ def test_tools_are_listed_and_move_robot_runs_the_plan():
     payload = json.loads(called["result"]["content"][0]["text"])
     assert payload["executed"] == 2
     assert called["result"]["isError"] is False
+
+
+def test_a_new_phrase_gets_its_own_plan_on_a_new_photo():
+    def scene(blue_y, red_y):
+        def cube(color, y):
+            return {
+                "id": f"cube_{color}",
+                "type": "cube",
+                "color": color,
+                "size": "small",
+                "position": {"x": 0.25, "y": y, "z": 0.0},
+            }
+
+        trays = [
+            {"id": f"tray_{color}", "color": color, "position": {"x": 0.30, "y": y}}
+            for color, y in (("blue", 0.15), ("red", -0.15))
+        ]
+        return Scene.model_validate({"objects": [cube("blue", blue_y), cube("red", red_y)], "platforms": trays})
+
+    robot = FakeRobot()
+    observer = StaticSceneObserver(scene(0.05, 0.0), repeat=[scene(0.05, -0.05), scene(0.05, 0.0)])
+    agent = Agent(api=robot, observer=observer, verifier=AlwaysSuccessVerifier())
+    bridge = _Bridge(agent)
+
+    bridge.move("Dépose le cube bleu sur le plateau bleu.", "")
+    assert agent.plan.actions[0].object_id == "cube_blue"
+    first_id = agent.plan_id
+    bridge.move("Dépose le cube rouge sur le plateau rouge.", "")
+    assert agent.plan.actions[0].object_id == "cube_red"
+    assert agent.plan.actions[0].waypoints[0].position.y == 0.0, "position de la dernière photo"
+    with pytest.raises(RuntimeError, match="plan inconnu"):
+        bridge.move("", first_id)
