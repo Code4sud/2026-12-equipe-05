@@ -562,17 +562,17 @@ def test_cube_distant_refuse_avant_compensation(planifier):
     scene = Scene.model_validate({"objects": [cube("far", "blue", x=0.375, y=0.193)]})
     goal = instruction(action="pick_object", object={"color": "blue"})
 
-    with pytest.raises(ReachError, match=r"cube hors de portée .*42[.]2 cm, max 35 cm"):
+    with pytest.raises(ReachError, match=r"cube hors de portée .*42[.]2 cm, max 40 cm"):
         planifier(goal, scene)
 
 
 def test_portee_configurable_et_borne_inclusive(monkeypatch):
-    scene = Scene.model_validate({"objects": [cube("b", "blue", x=0.36)]})
+    scene = Scene.model_validate({"objects": [cube("b", "blue", x=0.41)]})
     goal = instruction(action="pick_object", object={"color": "blue"})
 
     with pytest.raises(ReachError):
         build_plan(goal, scene)
-    monkeypatch.setattr("agent.planner.TOP_DOWN_MAX_RADIUS_M", 0.36)
+    monkeypatch.setattr("agent.planner.TOP_DOWN_MAX_RADIUS_M", 0.41)
     assert build_plan(goal, scene).actions
 
 
