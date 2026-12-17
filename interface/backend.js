@@ -69,7 +69,6 @@ export function convertirToolLog({ index, name, arguments: args, result, error }
       const ok = !error && result?.status === "success";
       return [{
         type: "verification", check: "mission_result",
-        expected: result?.expected, observed: result?.observed,
         // En cas d'échec, le vérificateur de #10 dit pourquoi dans last_error.
         ok, error_message: error || (ok ? undefined : result?.last_error),
       }];

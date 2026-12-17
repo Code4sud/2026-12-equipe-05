@@ -111,18 +111,11 @@ function logCommandResult(event) {
   renderJournalMeta();
 }
 
-// { type: "verification", check, expected, observed, ok, error_message }
+// { type: "verification", check, ok, error_message }
 function logVerification(event) {
   const subject = codeLabel(CHECK_FR, event.check || "contrôle");
   const verdict = event.ok ? "ok" : "ko";
   let body = escapeHtml(subject);
-  if (event.expected !== undefined || event.observed !== undefined) {
-    body += `
-    <span class="log-compare">
-      attendu <b>${escapeHtml(describeValue(event.expected))}</b>
-      · observé <b>${escapeHtml(describeValue(event.observed))}</b>
-    </span>`;
-  }
   body += `<span class="log-result">${verdict}</span>`;
   if (event.error_message) body += `<small>${escapeHtml(event.error_message)}</small>`;
 
