@@ -27,7 +27,7 @@ from agent.agent import Agent, AgentError
 from agent.models import Scene
 from agent.perception import AlwaysSuccessVerifier, CameraSceneObserver
 from robot.robot_api import SandboxClient
-from verification import SceneVerifier
+from verification import GraspChecker, SceneVerifier
 
 _PATH = "/mcp"
 
@@ -65,7 +65,9 @@ def build_agent() -> Agent:
                 "Mouvement exécuté. Scène lue dans un fichier : pas de vérification visuelle."
             ),
         )
-    return Agent(api=api, observer=CameraSceneObserver(api), verifier=SceneVerifier(api))
+    observer = CameraSceneObserver(api)
+    return Agent(api=api, observer=observer, verifier=SceneVerifier(api),
+                 grasp_check=GraspChecker(api, observer))
 
 
 def create_server(agent: Agent, token: str) -> MCPServer:

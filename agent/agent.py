@@ -47,9 +47,11 @@ from agent.planner import (
     to_controller_steps,
     validate_plan,
 )
-from config.settings import GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS
+from config import settings
+from config.settings import APPROACH_Z, GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS
+from robot.kinematics import vertical_path
 from robot.robot_api import SandboxClient, SandboxError
-from robot.robot_controller import clear_view, execute_plan
+from robot.robot_controller import GraspFailedError, clear_view, execute_plan
 from robot.safety import SafetyError, emergency_stop
 
 # Outils exposés au modèle, et rien d'autre.
@@ -112,6 +114,10 @@ class ToolRefused(AgentError):
 
 class ReachRefused(ToolRefused):
     """Le planificateur a refusé la portée de la saisie ou du dépôt."""
+
+
+class GraspError(AgentError):
+    """La saisie a échoué de nouveau après la reprise locale."""
 
 
 class ObservationError(AgentError):
@@ -400,33 +406,42 @@ class Agent:
         trace: list[dict[str, Any]] = []
         for index, action in enumerate(plan.actions):
             pick, *place = to_controller_steps(Plan(actions=[action]), scene)
-            trace += self._execute([pick], [index], controle_prise=True)
-            etape = {"action": "verify_result", "detail": action.object_id}
-            check = None
+
+            def check_before_lift(closure):
+                etape = {"action": "verify_result", "detail": action.object_id}
+                try:
+                    with self._suivre_etape(etape, action=index, phase="pick"):
+                        before_lift = getattr(self._grasp_check, "before_lift", None)
+                        check = (before_lift(action, scene, closure) if before_lift is not None
+                                 else self._grasp_check(action, scene))
+                        grasps.append({"object": action.object_id, "ok": bool(check.ok), "reason": check.reason})
+                        if not check.ok:
+                            raise GraspFailedError(f"prise ratée sur {action.object_id} : {check.reason}")
+                except GraspFailedError as exc:
+                    return str(exc)
+                return None
+
             try:
-                with self._suivre_etape(etape, action=index, derniere=not place):
-                    check = self._grasp_check(action, scene)
-                    grasps.append({"object": action.object_id, "ok": bool(check.ok), "reason": check.reason})
-                    if not check.ok:
-                        self.last_error = f"prise ratée sur {action.object_id} : {check.reason}"
-                        raise AgentError(self.last_error)
-            except AgentError:
-                if check is not None and not check.ok:
-                    self._release_and_retract(pick, may_hold=getattr(check, "may_hold", True))
-                raise
+                trace += self._execute(
+                    [{**pick, "grasp_check": check_before_lift}], [index], action_terminee=not place,
+                )
+            except GraspFailedError as exc:
+                self._release_and_retract(None)
+                self.last_error = str(exc)
+                raise GraspError(self.last_error) from exc
             if place:
                 trace += self._execute(place, [index])
         return trace
 
     def _execute(
-        self, steps: list[dict[str, Any]], actions: list[int], *, controle_prise: bool = False,
+        self, steps: list[dict[str, Any]], actions: list[int], *, action_terminee: bool = True,
     ) -> list[dict[str, Any]]:
         """Étapes du contrôleur. Un échec (MoveIt ``success: false``, timeout) coupe tout."""
         def suivre(index, trace):
             action = actions[index]
             phase = steps[index]["type"]
             derniere = trace["action"] == "retract" or (
-                trace["action"] == "lift" and not controle_prise
+                trace["action"] == "lift" and phase == "pick" and action_terminee
                 and (index + 1 == len(actions) or actions[index + 1] != action)
             )
             return self._suivre_etape(trace, action=action, phase=phase, derniere=derniere)
@@ -439,20 +454,29 @@ class Agent:
             self.last_error = str(exc)
             raise AgentError(f"échec du contrôleur : {exc}") from exc
 
-    def _release_and_retract(self, pick: dict[str, Any], may_hold: bool = True) -> None:
+    def _release_and_retract(self, pick: dict[str, Any] | None, may_hold: bool = True) -> None:
         """Après une prise ratée : pince ouverte, puis bras sorti de l'image.
 
         Si la pince peut tenir un objet (mauvais cube, ou bon cube mal vu), elle
         redescend d'abord à la hauteur de saisie : rien ne tombe de haut.
         """
-        release: list[dict[str, Any]] = []
-        if may_hold:
-            release += [
-                {"type": "approach", "x": pick["x"], "y": pick["y"]},
-                {"type": "lower", "x": pick["x"], "y": pick["y"], "z": pick["z"]},
-            ]
-        release.append({"type": "open"})
+        # Une saisie déjà rouverte et remontée peut passer directement au repli.
+        if pick is None:
+            self._clear_view()
+            return
         try:
+            release: list[dict[str, Any]] = []
+            if may_hold:
+                if settings.GRASP_MODE == "joints":
+                    path = vertical_path(pick["x"], pick["y"], APPROACH_Z, pick["z"],
+                                         yaw_deg=pick.get("yaw_deg"))
+                    release = [{"type": "move_joints", "joints": joints} for joints in path]
+                else:
+                    release = [
+                        {"type": "approach", "x": pick["x"], "y": pick["y"]},
+                        {"type": "lower", "x": pick["x"], "y": pick["y"], "z": pick["z"]},
+                    ]
+            release.append({"type": "open"})
             execute_plan(self._api, release, observer=lambda _, trace: self._suivre_etape(trace))
         except _CONTROLLER_ERRORS as exc:
             emergency_stop(self._api)
@@ -604,7 +628,7 @@ class Agent:
                     self.result = verdict
                     return verdict
                 self.last_error = verdict.last_error or verdict.explanation
-            except ReachRefused as exc:
+            except (ReachRefused, GraspError) as exc:
                 return self._failure(str(exc))
             except AgentError as exc:
                 self.last_error = str(exc)
@@ -699,8 +723,7 @@ class Agent:
                         "content": str(outcome),
                     }
                 )
-            except ReachRefused as exc:
-                # Hors de portée : réessayer ne changera rien, la mission s'arrête.
+            except (ReachRefused, GraspError) as exc:
                 self.attempts = max(1, self.attempts)
                 return self._failure(str(exc))
             except AgentError as exc:

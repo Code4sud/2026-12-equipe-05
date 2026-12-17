@@ -83,6 +83,7 @@ class SceneObject(_Model):
     position: Position | None = None
     on_tray: str | None = None
     partial: bool = False
+    yaw_deg: float | None = Field(default=None, allow_inf_nan=False)
 
 
 class Platform(_Model):

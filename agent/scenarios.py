@@ -12,7 +12,7 @@ from agent.models import MissionResult
 from agent.perception import CameraSceneObserver
 from robot.robot_api import SandboxError
 from robot.robot_controller import clear_view
-from verification import SceneVerifier
+from verification import GraspChecker, SceneVerifier
 
 
 PHRASES = {
@@ -28,10 +28,12 @@ def run_seed(api, scenario: str, seed: int, observer=None) -> tuple[MissionResul
     if not api.load_scenario(scenario, seed):
         raise SandboxError(f"chargement de {scenario} (seed {seed}) refusé par la sandbox")
     clear_view(api)
+    camera = observer or CameraSceneObserver(api)
     agent = Agent(
         api=api,
-        observer=observer or CameraSceneObserver(api),
+        observer=camera,
         verifier=SceneVerifier(api),
+        grasp_check=GraspChecker(api, camera) if observer is None else None,
     )
     return agent.process_instruction(PHRASES[scenario]), agent
 

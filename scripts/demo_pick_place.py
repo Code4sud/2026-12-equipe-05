@@ -10,8 +10,11 @@ Sandbox allumée (VPN Tailscale), depuis la racine du dépôt :
 Les coordonnées par défaut sont des VALEURS PROVISOIRES à relever sur la
 sandbox (repère base_link, origine 2 cm au-dessus de la table) :
 
-    python scripts/demo_pick_place.py --cube-x 0.22 --cube-y -0.05 \
-        --tray-x 0.22 --tray-y 0.12
+    python scripts/demo_pick_place.py --cube-x 0.27 --cube-y -0.06 \
+        --tray-x 0.28 --tray-y 0.07
+
+En mode joints, mesurer au bout des mâchoires. Avec GRASP_MODE=pose,
+renseigner les coordonnées du point piloté par MoveIt.
 """
 
 import argparse
@@ -22,14 +25,15 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from config.settings import SAFE_POSE
+from config.settings import APPROACH_Z, GRASP_MODE, GRASP_Z_SMALL, PLACE_Z, SAFE_POSE
+from robot.kinematics import vertical_path
 from robot.robot_api import MotionFailedError, SandboxClient, SandboxError
 from robot.robot_controller import execute_place, execute_pick
 from robot.safety import SafetyError
 
 # Coordonnées provisoires : à remplacer par les valeurs relevées sur S1.
-DEFAULT_CUBE = (0.22, -0.05)
-DEFAULT_TRAY = (0.22, 0.12)
+DEFAULT_CUBE = (0.27, -0.06) if GRASP_MODE == "joints" else (0.22, -0.05)
+DEFAULT_TRAY = (0.28, 0.07) if GRASP_MODE == "joints" else (0.22, 0.12)
 
 
 def parse_args() -> argparse.Namespace:
@@ -45,6 +49,9 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    if GRASP_MODE == "joints":
+        vertical_path(args.cube_x, args.cube_y, APPROACH_Z, GRASP_Z_SMALL)
+        vertical_path(args.tray_x, args.tray_y, APPROACH_Z, PLACE_Z)
     api = SandboxClient()
 
     if not api.is_connected():

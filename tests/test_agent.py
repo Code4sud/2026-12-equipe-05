@@ -24,6 +24,8 @@ from agent.oreus import OreusError, OreusToolModel, chat_completions_url, make_m
 from config.settings import GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS
 from robot.robot_api import MotionFailedError, SandboxError
 
+pytestmark = pytest.mark.usefixtures("mode_pose")
+
 
 # --- doublures ----------------------------------------------------------------
 

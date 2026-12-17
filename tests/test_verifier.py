@@ -25,7 +25,7 @@ from agent.models import (
 )
 from agent.perception import StaticSceneObserver
 from agent.planner import build_plan
-from config.settings import GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS, SAFE_POSE
+from config.settings import APPROACH_Z, GRASP_STEP_M, GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS, SAFE_POSE
 from robot.robot_api import MotionFailedError
 from verification import (
     Check,
@@ -36,6 +36,8 @@ from verification import (
     verify_mission,
     verify_placement,
 )
+
+pytestmark = pytest.mark.usefixtures("mode_pose")
 
 SCENES = Path(__file__).parent / "fixtures" / "scenes"
 S1_PHRASE = "Dépose le cube bleu sur le plateau bleu"
@@ -653,76 +655,40 @@ def test_avec_controle_de_prise_le_bras_sort_de_l_image_apres_le_depot():
     assert agent.scene is not None and agent.scene == S1_DONE
 
 
-def test_prise_ratee_arrete_le_depot_puis_reessaie():
+def test_prise_ratee_reessaie_avant_la_levee_et_le_depot():
     api = FakeApi()
     grasp = ScriptedGraspCheck([False, True])
-    observer = StaticSceneObserver(S1_DONE, repeat=[S1_BEFORE, S1_BEFORE])
+    observer = StaticSceneObserver(S1_DONE, repeat=[S1_BEFORE, S1_DONE])
     agent = make_agent(observer, api=api, grasp_check=grasp)
 
     result = process_instruction(S1_PHRASE, agent)
 
     assert result.status == "success"
-    assert result.attempts == 2
-    # Tentative 1 : ouverture, fermeture, prise ratée, ouverture et repli. Pas de dépôt.
-    # Tentative 2 : ouverture, fermeture, puis ouverture au dépôt.
-    assert api.gripper_values == [
-        GRIPPER_OPEN, GRIPPER_GRASP, GRIPPER_OPEN,
-        GRIPPER_OPEN, GRIPPER_GRASP, GRIPPER_OPEN,
-    ]
-    retract = ("move_pose", {"x": SAFE_POSE[0], "y": SAFE_POSE[1], "z": SAFE_POSE[2]})
-    assert retract in api.calls
-
-
-def _release(api: FakeApi) -> list[tuple]:
-    """Commandes entre la fermeture de la première saisie et la réouverture qui suit."""
+    assert result.attempts == 1
+    assert grasp.calls == 2
+    assert api.gripper_values == [GRIPPER_OPEN, GRIPPER_GRASP, GRIPPER_OPEN, GRIPPER_GRASP, GRIPPER_OPEN]
     close = api.calls.index(("move_gripper", {"gripper": GRIPPER_GRASP}))
-    reopen = api.calls.index(("move_gripper", {"gripper": GRIPPER_OPEN}), close)
-    return api.calls[close + 1 : reopen + 1]
+    grasp_z = api.calls[close - 1][1]["z"]
+    assert api.calls[close + 1] == ("move_gripper", {"gripper": GRIPPER_OPEN})
+    assert api.calls[close + 2][1]["z"] == pytest.approx(grasp_z + GRASP_STEP_M)
+    assert api.calls[close + 3][1]["z"] == pytest.approx(grasp_z)
+    assert api.calls[close + 4] == ("move_gripper", {"gripper": GRIPPER_GRASP})
 
 
-def test_prise_ratee_redescend_avant_d_ouvrir_la_pince():
+def test_double_echec_sort_le_bras_de_l_image_et_termine_la_mission():
     api = FakeApi()
-    grasp = ScriptedGraspCheck([False, True])
-    agent = make_agent(StaticSceneObserver(S1_DONE, repeat=[S1_BEFORE, S1_BEFORE]), api=api, grasp_check=grasp)
+    observer = StaticSceneObserver(S1_DONE, repeat=[S1_BEFORE, S1_DONE])
+    agent = make_agent(observer, api=api, grasp_check=ScriptedGraspCheck([False, False, True]))
 
-    process_instruction(S1_PHRASE, agent)
+    result = process_instruction(S1_PHRASE, agent)
 
-    poses = [call[1]["z"] for call in _release(api) if call[0] == "move_pose"]
-    grasp_z = build_plan(s1_move(), S1_BEFORE).actions[0].waypoints[1].position.z
-    # remontée de la saisie, puis approche et descente avant d'ouvrir
-    assert poses[-1] == pytest.approx(grasp_z), "la pince s'ouvre à la hauteur de saisie"
-
-
-class EmptyGripperCheck(ScriptedGraspCheck):
-    def __call__(self, action, before) -> Check:
-        self.calls += 1
-        ok = self.verdicts.pop(0) if self.verdicts else True
-        return Check(ok, "pince vide", {"gripper_camera": None})
-
-
-def test_pince_vue_vide_s_ouvre_sans_redescendre():
-    api = FakeApi()
-    agent = make_agent(
-        StaticSceneObserver(S1_DONE, repeat=[S1_BEFORE, S1_BEFORE]), api=api, grasp_check=EmptyGripperCheck([False, True])
-    )
-
-    process_instruction(S1_PHRASE, agent)
-
-    lift = [call for call in api.calls if call[0] == "move_pose"]
-    release = _release(api)
-    assert [call for call in release if call[0] == "move_pose"] == [lift[2]], "seule la remontée de la saisie"
-
-
-def test_prise_ratee_sort_le_bras_de_l_image_avant_la_photo_suivante():
-    api = FakeApi()
-    observer = StaticSceneObserver(S1_DONE, repeat=[S1_BEFORE, S1_BEFORE])
-    agent = make_agent(observer, api=api, grasp_check=ScriptedGraspCheck([False, True]))
-
-    process_instruction(S1_PHRASE, agent)
-
-    release_end = api.calls.index(("move_gripper", {"gripper": GRIPPER_OPEN}), 2)
-    assert api.calls[release_end + 1][0] == "move_pose"  # SAFE_POSE
-    assert api.calls[release_end + 2][0] == "move_joints"  # puis rotation hors de l'image
+    assert result.status == "failure"
+    assert result.attempts == 1
+    assert observer.calls == 1
+    reopen = [i for i, call in enumerate(api.calls) if call == ("move_gripper", {"gripper": GRIPPER_OPEN})][2]
+    assert api.calls[reopen + 1][1]["z"] == APPROACH_Z
+    assert api.calls[reopen + 2] == ("move_pose", dict(zip(("x", "y", "z"), SAFE_POSE)))
+    assert api.calls[reopen + 3][0] == "move_joints"
 
 
 def test_prise_toujours_ratee_finit_en_echec_explicite():
@@ -734,8 +700,8 @@ def test_prise_toujours_ratee_finit_en_echec_explicite():
     result = process_instruction(S1_PHRASE, agent)
 
     assert result.status == "failure"
-    assert result.attempts == MAX_ATTEMPTS
-    assert grasp.calls == MAX_ATTEMPTS
+    assert result.attempts == 1
+    assert grasp.calls == 2
     assert verifier.calls == 0, "rien n'a été déposé : rien à vérifier"
     assert result.last_error.startswith("prise ratée sur cube_blue_1")
     assert GRIPPER_OPEN in api.gripper_values  # pince rouverte après chaque échec
