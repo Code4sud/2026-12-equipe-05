@@ -69,7 +69,11 @@ class Position(_Model):
 
 
 class SceneObject(_Model):
-    """Cube ou balle détecté. ``position`` reste vide tant que la calibration manque."""
+    """Cube ou balle détecté. ``position`` reste vide tant que la calibration manque.
+
+    ``on_tray`` est l'identifiant du plateau sous l'objet, vu par la vision.
+    ``partial`` signale un objet en partie caché : son centre n'est pas fiable.
+    """
 
     id: str = Field(min_length=1)
     type: ObjectType
@@ -77,13 +81,18 @@ class SceneObject(_Model):
     size: Size | None = None
     pixel: Pixel | None = None
     position: Position | None = None
+    on_tray: str | None = None
+    partial: bool = False
 
 
 class Platform(_Model):
+    """Plateau détecté. ``partial`` signale un bord caché : son centre est décalé."""
+
     id: str = Field(min_length=1)
     color: Color
     pixel: Pixel | None = None
     position: Position | None = None
+    partial: bool = False
 
 
 class Scene(_Model):

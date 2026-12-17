@@ -6,7 +6,8 @@ import cv2
 import numpy as np
 import pytest
 
-from vision.calibration import load_calibration
+from agent.planner import _is_on
+from vision.calibration import load_calibration, robot_to_pixel
 from vision.vision import (
     SIZE_AREA_THRESHOLD_PX,
     decode_depth,
@@ -21,6 +22,32 @@ from vision.vision import (
 )
 
 SCENES = Path(__file__).parent / "fixtures" / "scenes"
+CALIBRATION_IMAGES = Path(__file__).parent / "fixtures" / "calibration"
+SMALL, LARGE = 0.025, 0.035
+
+
+def render(cubes):
+    """Image et profondeur synthétiques de cubes bleus (x, y, côté en m, angle en degrés)."""
+    calibration = load_calibration()
+    rgb = np.full((720, 1280, 3), 125, np.uint8)
+    depth = np.full((720, 1280), 1009, np.uint16)
+    tops = []
+    for x, y, side, angle in cubes:
+        c, s = np.cos(np.radians(angle)) * side / 2, np.sin(np.radians(angle)) * side / 2
+        corners = [(x + i * c - j * s, y + i * s + j * c) for i, j in ((1, 1), (1, -1), (-1, -1), (-1, 1))]
+        bottom, top = (
+            np.array([robot_to_pixel(px, py, z, calibration)[:2] for px, py in corners], np.float32)
+            for z in (-0.02, -0.02 + side)
+        )
+        outline = cv2.convexHull(np.vstack([bottom, top])).round().astype(np.int32)
+        cv2.fillConvexPoly(rgb, outline, (130, 0, 0))
+        cv2.fillConvexPoly(depth, outline, 995)
+        tops.append((top.round().astype(np.int32), round(1009 - side * 1000)))
+    for top, millimeters in tops:
+        cv2.fillConvexPoly(rgb, top, (216, 0, 0))
+        cv2.fillConvexPoly(depth, top, millimeters)
+    centers = [robot_to_pixel(x, y, -0.02 + side, calibration)[:2] for x, y, side, _ in cubes]
+    return rgb, depth, centers
 
 
 def load(name: str):
@@ -117,6 +144,64 @@ def test_balls_are_not_cubes(name, color):
     assert all(b.size is None for b in balls)
 
 
+@pytest.mark.parametrize("gap", [0.0, 0.001, 0.002, 0.005])
+@pytest.mark.parametrize("sides", [(SMALL, SMALL), (LARGE, LARGE), (SMALL, LARGE), (SMALL,) * 3])
+def test_touching_cubes_of_the_same_color_are_split(sides, gap):
+    cubes, y = [], 0.10
+    for side in sides:
+        cubes.append((0.25, y + side / 2, side, 0))
+        y += side + gap
+    rgb, depth, centers = render(cubes)
+    found = detect_cubes(rgb, depth)
+    assert sorted(o.size for o in found) == sorted("large" if s == LARGE else "small" for s in sides)
+    for u, v in centers:
+        assert min(np.hypot(o.u - u, o.v - v) for o in found) < 3
+    assert not any(o.partial for o in found)
+
+
+def test_touching_cubes_are_split_without_depth():
+    rgb, _, _ = render([(0.25, 0.10, SMALL, 0), (0.25, 0.126, SMALL, 0)])
+    assert [o.size for o in detect_cubes(rgb)] == ["small", "small"]
+
+
+@pytest.mark.parametrize("angle", [0, 15, 30, 45, 60])
+@pytest.mark.parametrize("x, y", [(0.10, 0.25), (0.20, -0.25), (0.40, 0.20), (0.25, 0.0)])
+def test_rotated_small_cube_is_never_a_ball(x, y, angle):
+    rgb, depth, _ = render([(x, y, SMALL, angle)])
+    assert summary(detect_cubes(rgb, depth)) == [("cube", "blue", "small")]
+
+
+def test_partly_hidden_cubes_are_marked():
+    # Deux bouts de cube bleu dépassent du plateau ; les autres cubes sont entiers.
+    rgb = cv2.imread(str(CALIBRATION_IMAGES / "apresmidi_p2_rgb.png"), cv2.IMREAD_COLOR)
+    scene, _, _ = observe(rgb)
+    assert {o.id for o in scene.objects if o.partial} == {"cube_blue_1", "cube_blue_3"}
+
+
+def test_half_hidden_large_cube_keeps_its_size():
+    rgb, depth = load("S2")
+    rgb[300:400, 895:960] = 220  # le bras couvre la moitié droite du grand bleu
+    [blue] = [o for o in detect_cubes(rgb, depth) if o.color == "blue"]
+    assert (blue.size, blue.partial) == ("large", True)
+
+
+def test_partly_hidden_tray_is_marked():
+    rgb, depth = load("S2")
+    assert not any(t.partial for t in detect_trays(rgb, depth))
+    rgb[300:460, 740:800] = 220  # bras sur le bord droit du plateau bleu
+    scene, _, _ = observe(rgb, depth)
+    assert [p.id for p in scene.platforms if p.partial] == ["platform_blue_1"]
+
+
+@pytest.mark.parametrize("name, cube_id", [("S4", "cube_red_2"), ("S7", "cube_blue_2")])
+def test_planner_agrees_with_vision_on_cubes_at_a_tray_edge(name, cube_id):
+    rgb, depth = load(name)
+    scene, _, _ = observe(rgb, depth, load_calibration())
+    cube = next(o for o in scene.objects if o.id == cube_id)
+    assert cube.on_tray is not None
+    assert [p.id for p in scene.platforms if _is_on(cube, p)] == [cube.on_tray]
+
+
 def test_cubes_already_on_a_tray():
     rgb, depth = load("S9")
     scene, objects, _ = observe(rgb, depth)
@@ -166,6 +251,14 @@ def test_detect_color_and_size_helpers():
 
 def test_empty_gripper_holds_nothing():
     gripper = cv2.imread(str(SCENES / "gripper_empty_rgb.png"), cv2.IMREAD_COLOR)
+    assert object_in_gripper(gripper) == (False, None)
+
+
+@pytest.mark.parametrize("corner", [(500, 420), (600, 500), (150, 420)])
+def test_cube_on_the_table_beside_empty_jaws_is_not_a_grasp(corner):
+    gripper = cv2.imread(str(SCENES / "gripper_empty_rgb.png"), cv2.IMREAD_COLOR)
+    u, v = corner
+    cv2.rectangle(gripper, (u, v), (u + 60, v + 50), (220, 0, 0), -1)
     assert object_in_gripper(gripper) == (False, None)
 
 

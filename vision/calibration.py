@@ -24,6 +24,11 @@ from typing import Sequence
 
 import numpy as np
 
+# Étendue minimale des points de calibration dans leur direction la plus étroite
+# (plus petite valeur singulière des positions centrées, en mètres). En dessous,
+# les points sont confondus ou alignés et le yaw n'est plus déterminé.
+MIN_SPREAD_M = 0.02
+
 DEFAULT_PATH = Path(__file__).resolve().parent.parent / "config" / "calibration.json"
 
 # Caméra regardant vers le bas : X caméra → -y robot, Y caméra → -x robot,
@@ -208,6 +213,9 @@ def fit_calibration(
     """
     if len(points) < 3:
         raise ValueError("au moins trois points de calibration sont nécessaires")
+    xy = np.array([[p.x, p.y] for p in points])
+    if np.linalg.svd(xy - xy.mean(axis=0), compute_uv=False)[-1] < MIN_SPREAD_M:
+        raise ValueError("points de calibration confondus ou alignés : varier x et y")
     best: tuple[float, float, float, np.ndarray, np.ndarray] | None = None
     for yaw in np.arange(yaw_range_deg[0], yaw_range_deg[1] + 1e-9, 0.1):
         for offset in np.arange(tip_offset_range_m[0], tip_offset_range_m[1] + 1e-9, 0.0025):
@@ -223,6 +231,27 @@ def fit_calibration(
         translation=np.array([t[0], t[1], camera_z]),
     )
     return FitResult(calibration, round(yaw, 2), round(offset, 4), tuple(float(e) for e in errors))
+
+
+def held_out_errors(
+    points: Sequence[CalibrationPoint], intrinsics: Intrinsics, camera_z: float
+) -> list[float | None]:
+    """Erreur (m) de chaque point prédit par un ajustement fait sans lui.
+
+    Plus honnête que ``FitResult.errors_m``, mesurée sur les points du réglage.
+    ``None`` si les points restants ne suffisent pas à ajuster.
+    """
+    errors: list[float | None] = []
+    for i, point in enumerate(points):
+        try:
+            fit = fit_calibration([*points[:i], *points[i + 1 :]], intrinsics, camera_z)
+        except ValueError:
+            errors.append(None)
+            continue
+        tip = np.array(pixel_to_robot(point.u, point.v, camera_z - point.z, fit.calibration)[:2])
+        driven = tip - fit.tip_offset_m * tip / np.linalg.norm(tip)
+        errors.append(float(np.linalg.norm(driven - [point.x, point.y])))
+    return errors
 
 
 # --- lecture / écriture ------------------------------------------------------

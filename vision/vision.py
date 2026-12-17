@@ -47,6 +47,10 @@ TRAY_MIN_VALUE = 150
 OBJECT_MIN_AREA_PX = 150
 TRAY_MIN_AREA_PX = 3000
 
+# Plateau entier : 9989 à 10201 px sur S1 à S9. Sous ce seuil, un bord est
+# caché (par le bras, en général) et le centre calculé est décalé.
+TRAY_FULL_AREA_PX = 9500
+
 # Face supérieure d'un cube : pixels à au moins 85 % de la luminosité max
 # du blob (les faces latérales sont nettement plus sombres).
 TOP_FACE_VALUE_RATIO = 0.85
@@ -55,9 +59,21 @@ TOP_FACE_VALUE_RATIO = 0.85
 # Mesuré sur S1 à S9 : petits 529 à 623 px, grands 1089 à 1254 px.
 SIZE_AREA_THRESHOLD_PX = 820
 
+# Face supérieure complète : surface typique et minimum accepté par taille.
+# En dessous du minimum, le cube est en partie caché et son centre est faux.
+FACE_AREA_PX = {"small": 576, "large": 1122}
+FACE_MIN_AREA_PX = {"small": 500, "large": 1030}
+
+# Profondeur du dessus d'un cube posé sur la table ou sur un plateau (mm).
+# Mesuré : grands 972 à 974, petits 982 à 984.
+TOP_DEPTH_MM = {"large": (965, 978), "small": (979, 990)}
+
 # Forme : circularité 4πA/P² du contour complet. Cube vu de dessus ≈ 0,79
-# (carré, π/4), balle ≈ 0,87 à 0,90.
+# (carré, π/4), balle ≈ 0,87 à 0,90. Loin du centre de l'image, les faces
+# latérales arrondissent le contour d'un cube : la surface du blob départage
+# (balles 427 à 444 px, cubes aussi ronds plus de 740 px).
 BALL_MIN_CIRCULARITY = 0.84
+BALL_MAX_AREA_PX = 600
 
 # Profondeur : fenêtre de lecture autour du centre (rayon en pixels).
 DEPTH_WINDOW_PX = 2
@@ -82,6 +98,7 @@ class Detection:
     size: Optional[str] = None  # "small" / "large", cubes seulement
     depth_m: Optional[float] = None
     on_tray: Optional[str] = None  # id du plateau sous l'objet
+    partial: bool = False  # en partie caché : centre et taille peu fiables
     id: str = ""
 
 
@@ -93,6 +110,7 @@ class TrayDetection:
     area_px: int
     contour: np.ndarray = field(repr=False)
     depth_m: Optional[float] = None
+    partial: bool = False  # un bord est caché : centre décalé
     id: str = ""
 
     def contains(self, u: float, v: float) -> bool:
@@ -194,6 +212,67 @@ def _centroid(mask: np.ndarray) -> tuple[int, int]:
     return int(round(m["m10"] / m["m00"])), int(round(m["m01"] / m["m00"]))
 
 
+def _cluster(mask: np.ndarray, count: int) -> tuple[list[np.ndarray], float]:
+    """Partage un masque en ``count`` morceaux (k-means sur les pixels).
+
+    Renvoie aussi l'étalement moyen : distance² moyenne d'un pixel au centre
+    de son morceau. Un carré plein de côté c donne c²/6.
+    """
+    ys, xs = np.nonzero(mask)
+    points = np.column_stack([xs, ys]).astype(np.float32)
+    cv2.setRNGSeed(0)  # même image, même découpage
+    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.1)
+    compactness, labels, _ = cv2.kmeans(points, count, None, criteria, 8, cv2.KMEANS_PP_CENTERS)
+    parts = []
+    for index in range(count):
+        chosen = labels.ravel() == index
+        part = np.zeros(mask.shape, np.uint8)
+        part[ys[chosen], xs[chosen]] = 1
+        parts.append(part)
+    return parts, compactness / len(points)
+
+
+def split_touching_cubes(top: np.ndarray, depth: Optional[np.ndarray] = None) -> list[tuple[np.ndarray, str]]:
+    """Sépare des cubes collés de même couleur : (face supérieure, taille) par cube.
+
+    ``top`` est le masque des faces supérieures d'un blob. Liste vide s'il n'y
+    a qu'un cube. Avec la profondeur, petits et grands cubes sont d'abord
+    séparés par la hauteur de leur dessus. Sans elle, on garde l'hypothèse
+    (taille, nombre) la plus proche en surface et en étalement ; un mélange de
+    tailles n'est alors pas reconnu.
+    """
+    cubes: list[tuple[np.ndarray, str]] = []
+    if depth is not None:
+        kernel = np.ones((5, 5), np.uint8)  # efface les bandes de faces latérales
+        for size, (near, far) in TOP_DEPTH_MM.items():
+            layer = cv2.morphologyEx(top & ((depth >= near) & (depth <= far)), cv2.MORPH_OPEN, kernel)
+            count = round(int(layer.sum()) / FACE_AREA_PX[size])
+            if count:
+                cubes += [(part, size) for part in _cluster(layer, count)[0]]
+    else:
+        best = math.inf
+        area = int(top.sum())
+        for size, unit in FACE_AREA_PX.items():
+            count = max(1, round(area / unit))
+            parts, spread = _cluster(top, count)
+            error = abs(area / (count * unit) - 1) + abs(spread / (unit / 6) - 1)
+            if error < best:
+                best, cubes = error, [(part, size) for part in parts]
+    return cubes if len(cubes) > 1 else []
+
+
+def _single_cube(color: str, top: np.ndarray, depth: Optional[np.ndarray]) -> Detection:
+    area = int(top.sum())
+    u, v = _centroid(top)
+    size = detect_size(area)
+    if depth is not None:
+        # Un grand cube à moitié caché a la surface d'un petit : sa hauteur le trahit.
+        near, far = TOP_DEPTH_MM["large"]
+        if near <= np.median(depth[top > 0]) <= far:
+            size = "large"
+    return Detection("cube", color, u, v, area, size=size, partial=area < FACE_MIN_AREA_PX[size])
+
+
 # --- Détecteurs --------------------------------------------------------------
 
 
@@ -203,6 +282,9 @@ def detect_cubes(rgb: np.ndarray, depth: Optional[np.ndarray] = None) -> list[De
     Le centre retenu est celui de la face supérieure : pour une caméra à la
     verticale, il est sur l'axe vertical du cube, contrairement au centre du
     blob complet que tirent les faces latérales.
+
+    Des cubes collés de même couleur sont séparés. Un cube en partie caché
+    est gardé mais marqué ``partial``.
     """
     hsv = cv2.cvtColor(rgb, cv2.COLOR_BGR2HSV)
     value = hsv[..., 2]
@@ -217,18 +299,23 @@ def detect_cubes(rgb: np.ndarray, depth: Optional[np.ndarray] = None) -> list[De
             blob = (labels == label).astype(np.uint8)
             contours, _ = cv2.findContours(blob, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
             contour = max(contours, key=cv2.contourArea)
-            if _circularity(contour) >= BALL_MIN_CIRCULARITY:
+            blob_area = int(blob.sum())
+            if blob_area <= BALL_MAX_AREA_PX and _circularity(contour) >= BALL_MIN_CIRCULARITY:
                 (cu, cv_), _ = cv2.minEnclosingCircle(contour)
-                u, v = int(round(cu)), int(round(cv_))
-                detection = Detection("ball", color, u, v, int(blob.sum()))
+                detections = [Detection("ball", color, int(round(cu)), int(round(cv_)), blob_area)]
             else:
                 top = blob & (value >= TOP_FACE_VALUE_RATIO * value[blob > 0].max())
-                area = int(top.sum())
-                u, v = _centroid(top)
-                detection = Detection("cube", color, u, v, area, size=detect_size(area))
-            if depth is not None:
-                detection.depth_m = depth_at(depth, detection.u, detection.v)
-            found.append(detection)
+                detections = []
+                for part, size in split_touching_cubes(top, depth):
+                    u, v = _centroid(part)
+                    area = int(part.sum())
+                    partial = area < FACE_MIN_AREA_PX[size]
+                    detections.append(Detection("cube", color, u, v, area, size=size, partial=partial))
+                detections = detections or [_single_cube(color, top, depth)]
+            for detection in detections:
+                if depth is not None:
+                    detection.depth_m = depth_at(depth, detection.u, detection.v)
+                found.append(detection)
     return found
 
 
@@ -251,7 +338,7 @@ def detect_trays(rgb: np.ndarray, depth: Optional[np.ndarray] = None) -> list[Tr
                 continue
             m = cv2.moments(hull)
             u, v = int(round(m["m10"] / m["m00"])), int(round(m["m01"] / m["m00"]))
-            tray = TrayDetection(color, u, v, int(area), hull)
+            tray = TrayDetection(color, u, v, int(area), hull, partial=area < TRAY_FULL_AREA_PX)
             if depth is not None:
                 tray.depth_m = depth_at(depth, u, v)
             found.append(tray)
@@ -323,6 +410,8 @@ def observe(
                 size=o.size,
                 pixel=Pixel(u=o.u, v=o.v),
                 position=_object_position(o, calibration) if calibration else None,
+                on_tray=o.on_tray,
+                partial=o.partial,
             )
             for o in sorted(objects, key=lambda o: o.id)
         ],
@@ -332,6 +421,7 @@ def observe(
                 color=t.color,
                 pixel=Pixel(u=t.u, v=t.v),
                 position=_tray_position(t, calibration) if calibration else None,
+                partial=t.partial,
             )
             for t in sorted(trays, key=lambda t: t.id)
         ],
@@ -341,21 +431,31 @@ def observe(
 
 # --- Caméra pince ------------------------------------------------------------
 
-# Zone entre les mâchoires dans l'image 800 x 600 de la caméra pince
-# (fractions largeur / hauteur), et part minimale de pixels colorés.
-GRIPPER_ROI = (0.30, 0.70, 0.55, 1.00)
-GRIPPER_MIN_FILL = 0.02
+# Zone des mâchoires dans l'image 800 x 600 de la caméra pince (fractions
+# largeur / hauteur). Elle suit leur silhouette : la table visible à côté
+# d'elles n'en fait pas partie.
+GRIPPER_ZONE = ((0.39, 0.69), (0.48, 0.69), (0.57, 0.78), (0.57, 1.00), (0.30, 1.00), (0.30, 0.80))
+
+# Part minimale de la zone couverte par une seule couleur. Un cube tenu est
+# tout près de la caméra et la remplit largement. Provisoire : aucune image
+# de vraie saisie n'a encore pu être enregistrée.
+GRIPPER_MIN_FILL = 0.10
 
 
 def object_in_gripper(gripper_rgb: np.ndarray) -> tuple[bool, Optional[str]]:
     """Confirme qu'un objet coloré est entre les mâchoires après une saisie.
 
-    Ne sert pas à localiser la scène : seulement à vérifier la prise.
+    Ne sert pas à localiser la scène : seulement à vérifier la prise. À appeler
+    après la remontée : pince basse, un cube resté sur la table juste sous
+    l'ouverture des mâchoires peut encore être pris pour un cube tenu.
     """
     h, w = gripper_rgb.shape[:2]
-    x0, x1, y0, y1 = GRIPPER_ROI
-    roi = cv2.cvtColor(gripper_rgb[int(y0 * h) : int(y1 * h), int(x0 * w) : int(x1 * w)], cv2.COLOR_BGR2HSV)
-    colored = (roi[..., 1] >= OBJECT_MIN_SATURATION) & (roi[..., 2] >= OBJECT_MIN_VALUE)
-    if colored.mean() < GRIPPER_MIN_FILL:
+    zone = np.zeros((h, w), np.uint8)
+    polygon = np.array([(round(x * w), round(y * h)) for x, y in GRIPPER_ZONE], np.int32)
+    cv2.fillPoly(zone, [polygon], 1)
+    pixels = cv2.cvtColor(gripper_rgb, cv2.COLOR_BGR2HSV)[zone > 0]
+    color = detect_color(pixels)
+    if color is None:
         return False, None
-    return True, detect_color(roi[colored])
+    fill = np.count_nonzero(object_mask(pixels[None, :, :], color)) / len(pixels)
+    return (True, color) if fill >= GRIPPER_MIN_FILL else (False, None)

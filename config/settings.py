@@ -4,7 +4,9 @@ Toutes les valeurs viennent de l'environnement quand elles existent,
 jamais d'une adresse en dur dans le code métier.
 """
 
+import json
 import os
+from pathlib import Path
 
 # --- Sandbox ---------------------------------------------------------------
 
@@ -103,12 +105,20 @@ MAX_PLAN_STEPS = int(os.environ.get("MAX_PLAN_STEPS", "16"))
 LEFT_IS_POSITIVE_Y = os.environ.get("LEFT_IS_POSITIVE_Y", "1") != "0"
 
 # Un objet dont le centre est à moins de cette distance horizontale du
-# centre d'un plateau est considéré posé dessus (mètres).
-TRAY_HALF_SIZE = float(os.environ.get("TRAY_HALF_SIZE", "0.04"))
+# centre d'un plateau est considéré posé dessus (mètres). Mesuré : 101 px de
+# côté à 1,007 m, soit 5,3 cm de demi-côté. Ne sert que si la vision n'a pas
+# déjà rempli ``on_tray``.
+TRAY_HALF_SIZE = float(os.environ.get("TRAY_HALF_SIZE", "0.053"))
 
 # Écart entre deux cubes déposés sur un même plateau (mètres). Doit rester
 # inférieur à TRAY_HALF_SIZE pour que les dépôts décalés restent sur le plateau.
 DROP_SPACING = float(os.environ.get("DROP_SPACING", "0.03"))
+
+# Distance entre le point piloté par /move/pose/manipulator et le bout des
+# mâchoires, dans la direction du bras (mètres). Mesurée par la calibration,
+# donc lue dans config/calibration.json.
+_CALIBRATION = json.loads((Path(__file__).parent / "calibration.json").read_text(encoding="utf-8"))
+TIP_OFFSET_M = float(os.environ.get("TIP_OFFSET_M", _CALIBRATION["tip_offset_m"]))
 
 # Nombre maximal de replanifications après un échec, pour une même consigne.
 MAX_ATTEMPTS = int(os.environ.get("MAX_ATTEMPTS", "3"))

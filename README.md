@@ -38,7 +38,9 @@ Un champ inconnu est refusé : un JSON du LLM qui invente des coordonnées écho
 - Plusieurs cubes sur un même plateau sont posés à des emplacements distincts, espacés de `DROP_SPACING` et libres de tout cube déjà présent.
 - Un objet ou un plateau sans position bloque le plan : sans calibration, gauche et droite n'ont pas de sens.
 - `validate_plan` refuse un objet absent, un objet déplacé deux fois ou un point de passage hors du volume de travail.
-- `to_controller_steps` produit les étapes `pick` et `place` de `robot_controller.execute_plan`. Le contrôleur repasse exactement par les points du plan, car il lit les mêmes altitudes dans la configuration ; un test le vérifie.
+- Le plan vise avec le bout des mâchoires. `to_controller_steps` produit les étapes `pick` et `place` de `robot_controller.execute_plan` et recule chaque cible de `TIP_OFFSET_M` (10,8 cm, lu dans `config/calibration.json`) vers la base, car le bras pilote un point en arrière de ce bout. `validate_plan` contrôle le volume de travail pour les deux points. Conséquence : un objet à moins d'environ 16 cm devant la base est refusé.
+- Un objet ou un plateau `partial` (en partie caché) n'est jamais visé : son centre est faux. Le plan est refusé jusqu'à une nouvelle observation.
+- Un cube est « posé sur un plateau » si la vision a rempli `on_tray`. Sinon, la distance au centre décide (`TRAY_HALF_SIZE`, 5,3 cm).
 
 Gauche et droite suivent le repère ROS : +y est à gauche du robot. Si la caméra ou le jury lisent la scène dans l'autre sens, `LEFT_IS_POSITIVE_Y=0` inverse ce sens.
 
@@ -64,7 +66,8 @@ Sans ces réglages, `make_model()` renvoie `None` et l'agent retombe sur `parse_
 
 ### En attente des modules voisins
 
-La vision (#4) et le vérificateur (#10) ne sont pas encore sur `main`. `agent/perception.py` pose leurs protocoles injectables, `SceneObserver.observe()` et `ResultVerifier.verify()`, sans les implémenter : l'agent reçoit l'objet par argument. `StaticSceneObserver` et `AlwaysSuccessVerifier` servent aux tests et à la démo sans bras.
+La vision (#4) est là (`vision/vision.py`, section suivante), mais pas encore branchée sur l'agent : il manque un `SceneObserver` qui lit les caméras de la sandbox et appelle `observe()`. Le vérificateur (#10) reste à écrire. `agent/perception.py` pose les deux protocoles, `SceneObserver.observe()` et `ResultVerifier.verify()` : l'agent reçoit l'objet par argument. `StaticSceneObserver` et `AlwaysSuccessVerifier` servent aux tests et à la démo sans bras.
+
 ## Vision et calibration
 
 `vision/vision.py` lit l'image du dessus (RGB 1280×720 + profondeur 16 bits en mm, alignée pixel à pixel) et produit une `Scene`. `vision/calibration.py` convertit un pixel en mètres dans `base_link`.
@@ -82,22 +85,31 @@ Seuils mesurés sur les images de `tests/fixtures/scenes` (S1 à S9, deux seeds)
 | Face supérieure, petit cube | 529 à 623 px (2,5 cm, dessus à 984 mm) |
 | Face supérieure, grand cube | 1089 à 1254 px (3,5 cm, dessus à 974 mm) |
 | Seuil de taille | 820 px |
-| Cube / balle | circularité 0,79 (carré) / 0,87 à 0,90 (disque), seuil 0,84 |
+| Cube / balle | circularité 0,77 à 0,84 / 0,89 à 0,91, seuil 0,84 ; et surface du blob : balles 427 à 444 px, maximum 600 px |
+| Cube en partie caché (`partial`) | face supérieure sous 500 px (petit) ou 1030 px (grand) |
+| Plateau en partie caché (`partial`) | sous 9500 px (entier : 9989 à 10201 px) |
 
-Les identifiants (`cube_blue_1`, `platform_red_1`…) sont numérotés de gauche à droite dans l'image. Un objet dont le centre tombe dans un plateau porte `on_tray` dans sa détection. `object_in_gripper()` confirme la prise avec la caméra pince. Il n'a pas encore été vérifié sur une vraie saisie.
+Les identifiants (`cube_blue_1`, `platform_red_1`…) sont numérotés de gauche à droite dans l'image. Un objet dont le centre tombe dans un plateau porte `on_tray`, dans sa détection et dans la `Scene`.
+
+Des cubes collés de même couleur sont séparés : la profondeur distingue petits et grands, puis la surface donne leur nombre. Vérifié sur des images synthétiques, avec un écart de 0 à 5 mm. Sans image de profondeur, un petit cube collé à un grand n'est pas reconnu.
+
+**Dégager le bras avant d'observer** : il cache des cubes et des bords de plateau. Ce qui reste visible est marqué `partial`.
+
+`object_in_gripper()` confirme la prise avec la caméra pince, dans la seule zone des mâchoires. À appeler après la remontée : pince basse, un cube resté juste sous l'ouverture peut encore tromper le test. Seuil provisoire, pas encore vérifié sur une vraie saisie.
 
 Chaîne de calibration : `pixel (u, v) → profondeur → point caméra → base_link`.
 
 - La caméra est à la verticale : la table donne 1009 mm sur toute l'image. Elle est à z = 0,989 m (1,009 − 0,02).
 - Focale f = 945 px, mesurée sur ~80 cubes (côté en pixels × profondeur / hauteur).
 - Axes : vers le haut de l'image = +x, vers la gauche = +y. Rotation résiduelle −2,5°, axe optique en (0,278 ; −0,004).
-- 7 poses du bras, non alignées (x = 0,16 et 0,22 m ; y de −0,12 à +0,12 m) : **erreur max 0,85 cm**. Points tenus à l'écart du réglage : la calibration du matin (3 points) prédit ceux de l'après-midi à **1,2 à 1,9 cm**. Contrôle indépendant : `base_link` se projette en (648, 625), à ~1 cm de l'axe du moteur de base vu dans l'image.
+- 7 poses du bras, non alignées (x = 0,16 et 0,22 m ; y de −0,12 à +0,12 m) : **compter 1 à 2 cm d'erreur**. Sur des points tenus à l'écart du réglage : 1,07 cm au pire en retirant un point à la fois, 1,2 à 1,9 cm en prédisant l'après-midi avec le matin. Les 0,85 cm mesurés sur les points du réglage sont optimistes. Contrôle indépendant : `base_link` se projette en (648, 625), à ~1 cm de l'axe du moteur de base vu dans l'image.
+- Le yaw de −2,5° est incertain : yaw = 0 donne 1,16 cm d'erreur max, à peine plus, et déplace le cube de S6 en (396, 404) de 2,2 cm. Aucune pose n'est mesurée au-delà de x = 0,22 m, alors que des objets sont vers 0,42 m. À refaire avec des poses plus lointaines : `capture` va maintenant jusqu'à x = 0,34 m.
 - Limite : le bout des mâchoires n'est qu'un repère du point piloté. À pose égale, il bouge de ~17 px selon l'inclinaison de la pince. Les poses où la pince pointe vers le bas sont exclues (pointe invisible).
-- Protocole reproductible : `python scripts/calibrate.py capture <dossier>`, noter le pixel du bout des mâchoires, puis `python scripts/calibrate.py fit <dossier>/points.json --write`.
+- Protocole reproductible : `python scripts/calibrate.py capture <dossier>`, noter le pixel du bout des mâchoires, puis `python scripts/calibrate.py fit <dossier>/points.json --write`. `capture` refuse un dossier déjà rempli, `fit` refuse des points confondus ou alignés.
 
 À savoir pour le pick and place :
 
-- Le point piloté par `/move/pose/manipulator` et renvoyé par `/state/robot` est environ **11 cm en arrière du bout des mâchoires** (ajusté : 10,8 cm).
+- Le point piloté par `/move/pose/manipulator` et renvoyé par `/state/robot` est environ **11 cm en arrière du bout des mâchoires** (ajusté : 10,8 cm). Le planificateur en tient compte ; `execute_pick()` et `execute_place()` appelés à la main attendent le point piloté. La valeur suppose une pince à peu près horizontale et n'a pas encore été confirmée par une saisie.
 - `/kinematics/forward` ne donne pas la même pose que `/state/robot` pour les mêmes angles : 9,4 cm d'écart en x au repos.
 - `/state/robot` tombe régulièrement en erreur 500 ; recharger un scénario le relance pour un temps. Pas encore de point à x = 0,28 m pour cette raison.
 
