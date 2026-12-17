@@ -9,7 +9,7 @@ from agent.agent import ToolCall
 from agent.models import Scene
 from agent.oreus import OreusError
 from agent.perception import StaticSceneObserver
-from agent.ui_server import create_app
+from agent.ui_server import _GEMINI_MODELE, _GEMINI_URL, _GeminiToolModel, _creer_gemini, create_app
 from config.settings import SAFE_POSE
 from robot.robot_api import SandboxClient, SandboxError
 from vision import calibration
@@ -83,6 +83,7 @@ def _client(**options):
     fabrique = FabriqueClients()
     options.setdefault("observer_factory", lambda api: StaticSceneObserver(SCENE))
     options.setdefault("model_factory", lambda: None)
+    options.setdefault("fallback_model_factory", lambda: None)
     return TestClient(create_app(api_factory=fabrique, **options)), fabrique
 
 
@@ -362,6 +363,97 @@ def test_texte_oreus_apres_un_mouvement_ne_rejoue_pas_la_mission():
     assert depots and len([ligne for ligne in etat["journal"] if ligne["name"] == "move_robot"]) == 1
 
 
+class ModeleScript:
+    """Modèle qui enchaîne les outils de la mission, comme un LLM obéissant."""
+
+    SCRIPT = ("detect_objects", "move_robot", "verify_result")
+
+    def __init__(self):
+        self.appels = 0
+
+    def next_step(self, historique, outils):
+        self.appels += 1
+        faits = sum(message["role"] == "tool" for message in historique)
+        return ToolCall(name=self.SCRIPT[faits]) if faits < len(self.SCRIPT) else "Terminé."
+
+
+class ModeleTexte:
+    def __init__(self, texte="Model provider request failed"):
+        self.texte = texte
+
+    def next_step(self, historique, outils):
+        return self.texte
+
+
+def _replis(etat):
+    return [(ligne["name"], ligne["result"]) for ligne in etat["journal"] if ligne["name"].startswith("repli_")]
+
+
+def test_oreus_en_panne_bascule_sur_gemini():
+    gemini = ModeleScript()
+    client, fabrique = _client(model_factory=ModeleTexte, fallback_model_factory=lambda: gemini)
+    with client:
+        etat = _attendre_fin(client, _lancer(client))
+    assert etat["result"]["status"] == "success"
+    assert _replis(etat) == [("repli_oreus", "Nouvel essai avec Gemini.")]
+    assert gemini.appels >= 3
+    assert len([ligne for ligne in etat["journal"] if ligne["name"] == "move_robot"]) == 1
+    assert any(appel[0] == "move_gripper" for appel in fabrique.clients[0].appels)
+
+
+def test_oreus_et_gemini_en_panne_basculent_sur_le_deterministe():
+    client, fabrique = _client(
+        model_factory=ModeleTexte, fallback_model_factory=lambda: ModeleTexte("quota dépassé"),
+    )
+    with client:
+        etat = _attendre_fin(client, _lancer(client))
+    assert etat["result"]["status"] == "success"
+    assert _replis(etat) == [
+        ("repli_oreus", "Nouvel essai avec Gemini."),
+        ("repli_gemini", "Nouvel essai avec le traitement déterministe."),
+    ]
+    gemini, = [ligne for ligne in etat["journal"] if ligne["name"] == "repli_gemini"]
+    assert "Gemini a répondu sans appeler d'outil : quota dépassé" == gemini["error"]
+    assert any(appel[0] == "move_gripper" for appel in fabrique.clients[0].appels)
+
+
+def test_gemini_seul_quand_oreus_absent():
+    gemini = ModeleScript()
+    client, _ = _client(fallback_model_factory=lambda: gemini)
+    with client:
+        etat = _attendre_fin(client, _lancer(client))
+    assert etat["result"]["status"] == "success"
+    assert _replis(etat) == []
+    assert gemini.appels >= 3
+
+
+def test_panne_du_modele_apres_un_mouvement_ne_rejoue_pas_la_mission():
+    class ModeleQuiTombe:
+        def next_step(self, historique, outils):
+            if not any(message["role"] == "tool" for message in historique):
+                return ToolCall(name="move_robot")
+            raise OreusError("coupure réseau")
+
+    client, _ = _client(model_factory=ModeleQuiTombe, fallback_model_factory=ModeleScript)
+    with client:
+        etat = _attendre_fin(client, _lancer(client))
+    assert etat["result"]["status"] == "failure"
+    assert _replis(etat) == []
+    assert len([ligne for ligne in etat["journal"] if ligne["name"] == "move_robot"]) == 1
+
+
+def test_gemini_configure_par_l_environnement(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_MODEL", raising=False)
+    monkeypatch.delenv("GEMINI_BASE_URL", raising=False)
+    assert _creer_gemini() is None
+    monkeypatch.setenv("GEMINI_API_KEY", " cle-de-test ")
+    modele = _creer_gemini()
+    assert (modele.base_url, modele.api_key, modele.model) == (_GEMINI_URL, "cle-de-test", _GEMINI_MODELE)
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-2.5-pro")
+    assert _creer_gemini().model == "gemini-2.5-pro"
+
+
 def test_exception_finale_apparait_dans_etat_et_journal():
     class ObservateurEnPanne:
         def observe(self):
@@ -479,3 +571,43 @@ def test_profondeur_indisponible_renvoie_502(monkeypatch):
     client, _ = _client()
     with client:
         _verifier_erreur(client.get("/ui/depth"), 502)
+
+
+def test_gemini_renvoie_la_thought_signature_au_tour_suivant():
+    class Reponse:
+        status_code = 200
+
+        def __init__(self, message):
+            self._message = message
+            self.text = ""
+
+        def json(self):
+            return {"choices": [{"message": self._message}]}
+
+    class Session:
+        def __init__(self):
+            self.corps = []
+
+        def post(self, url, json, headers, timeout):
+            self.corps.append(json)
+            return Reponse({"tool_calls": [{
+                "id": "x", "type": "function",
+                "function": {"name": "observe_scene", "arguments": "{}"},
+                "extra_content": {"google": {"thought_signature": "sig-1"}},
+            }]})
+
+    session = Session()
+    modele = _GeminiToolModel(base_url=_GEMINI_URL, api_key="cle", model=_GEMINI_MODELE, session=session)
+    historique = [{"role": "user", "content": CONSIGNE}]
+    decision = modele.next_step(historique)
+    assert decision.name == "observe_scene"
+    historique += [
+        {"role": "assistant", "content": "", "tool_calls": [{
+            "id": "call-1", "type": "function", "function": {"name": "observe_scene", "arguments": "{}"},
+        }]},
+        {"role": "tool", "name": "observe_scene", "tool_call_id": "call-1", "content": "{}"},
+    ]
+    modele.next_step(historique)
+    appel, = [m for m in session.corps[1]["messages"] if m["role"] == "assistant"][0]["tool_calls"]
+    assert appel["extra_content"] == {"google": {"thought_signature": "sig-1"}}
+    assert "extra_content" not in historique[1]["tool_calls"][0]

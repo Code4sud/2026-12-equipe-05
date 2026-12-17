@@ -4,6 +4,8 @@ Lancement depuis la racine du dépôt avec ``python -m agent.ui_server``.
 ``UI_HOST`` vaut 127.0.0.1 et ``UI_PORT`` vaut 8791 par défaut.
 ``UI_ALLOWED_ORIGINS`` remplace les origines CORS (séparées par des virgules).
 ``SCENE_FILE`` fournit une scène JSON à la place des caméras.
+``GEMINI_API_KEY`` (et ``GEMINI_MODEL``, défaut gemini-3.5-flash-lite) active un
+modèle de secours : Oreus d'abord, Gemini s'il tombe, puis le déterministe.
 
 GET /ui/state?since=n lit l'état et le journal depuis l'index n. Un
 chargement de scénario recrée l'agent et remet le journal à zéro : le
@@ -45,7 +47,7 @@ from starlette.routing import Route
 from agent.agent import MOTION_TOOLS, Agent, FallbackToolModel, ToolCall, ToolCallingModel
 from agent.mcp_server import FileSceneObserver
 from agent.models import Instruction, MissionResult, Scene
-from agent.oreus import OreusError, make_model
+from agent.oreus import OreusError, OreusToolModel, make_model
 from agent.perception import AlwaysSuccessVerifier, ResultVerifier, SceneObserver
 from config.settings import SAFE_POSE, SCENARIO_IDS
 from robot.robot_api import SandboxClient, SandboxError
@@ -53,6 +55,62 @@ from vision import calibration, vision
 
 _ORIGINES = ("http://127.0.0.1:8765", "http://localhost:8765", "https://code4sud.github.io")
 _MESSAGE_ARRET = "Mission interrompue par l'arrêt d'urgence."
+# Point d'accès compatible OpenAI de Gemini : l'adaptateur d'Oreus s'en sert tel quel.
+_GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+_GEMINI_MODELE = "gemini-3.5-flash-lite"
+
+
+class _GeminiToolModel(OreusToolModel):
+    """Adaptateur d'Oreus pointé sur Gemini, qui renvoie les thought_signature.
+
+    Gemini 3 joint une signature (``extra_content``) à chaque appel d'outil et
+    refuse le tour suivant si elle manque. L'historique est reconstruit par
+    ``Agent.run_agent``, qui ne garde que le nom et les arguments : on retient
+    donc les signatures, dans l'ordre des appels, pour les réinjecter.
+    Une instance par mission (l'usine est appelée à chaque mission).
+    """
+
+    def __init__(self, **kwargs: Any):
+        super().__init__(**kwargs)
+        self._signatures: list[Any] = []
+
+    def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            message = super()._post(payload)
+        except OreusError as exc:
+            raise OreusError(str(exc).replace("Oreus", "Gemini", 1)) from exc
+        appels = message.get("tool_calls") or []
+        if appels:
+            self._signatures.append(appels[0].get("extra_content"))
+        return message
+
+    def _messages(self, history: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        messages = super()._messages(history)
+        rang = 0
+        for message in messages:
+            if message.get("role") != "assistant" or not message.get("tool_calls"):
+                continue
+            signature = self._signatures[rang] if rang < len(self._signatures) else None
+            if signature:
+                premier, *suite = message["tool_calls"]
+                message["tool_calls"] = [{**premier, "extra_content": signature}, *suite]
+            rang += 1
+        return messages
+
+
+def _creer_gemini() -> ToolCallingModel | None:
+    """Modèle de secours pour les essais et la démo, si GEMINI_API_KEY est défini.
+
+    Oreus reste le modèle prévu ; Gemini ne sert que s'il tombe en panne.
+    """
+    cle = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not cle:
+        return None
+    return _GeminiToolModel(
+        base_url=os.environ.get("GEMINI_BASE_URL", "").strip() or _GEMINI_URL,
+        api_key=cle,
+        model=os.environ.get("GEMINI_MODEL", "").strip() or _GEMINI_MODELE,
+    )
 
 
 class _ObservateurCamera:
@@ -198,15 +256,17 @@ class _ModeleLocal:
 class _ModeleSurveille:
     """Retient les pannes du modèle, absorbées par Agent.run_agent.
 
-    Oreus peut aussi signaler une panne par un simple texte (« Model provider
-    request failed ») au lieu d'un appel d'outil. Un texte rendu sans verdict
-    et avant tout mouvement compte donc comme une panne : la mission repart en
-    déterministe. Après un mouvement, pas de repli, pour ne pas rejouer le dépôt.
+    Une panne est une exception, ou un simple texte rendu sans verdict au lieu
+    d'un appel d'outil (Oreus répond « Model provider request failed » quand
+    son fournisseur tombe). Elle ne compte que tant qu'aucun mouvement n'est
+    parti : la mission passe alors au niveau suivant (Gemini, puis le
+    déterministe). Après un mouvement, pas de repli, pour ne pas rejouer le dépôt.
     """
 
-    def __init__(self, modele: ToolCallingModel, agent: _AgentInterface):
+    def __init__(self, modele: ToolCallingModel, agent: _AgentInterface, nom: str = "Oreus"):
         self.modele = modele
         self.agent = agent
+        self.nom = nom
         self.debut = len(agent.journal)
         self.erreur: Exception | None = None
 
@@ -221,12 +281,13 @@ class _ModeleSurveille:
         try:
             decision = self.modele.next_step(history, tools)
             if not isinstance(decision, (str, ToolCall)):
-                raise OreusError("Décision du modèle Oreus illisible.")
+                raise OreusError(f"Décision du modèle {self.nom} illisible.")
             if isinstance(decision, str) and self.agent.result is None and not self._mouvement_lance():
-                self.erreur = OreusError(f"Oreus a répondu sans appeler d'outil : {decision[:200]}")
+                self.erreur = OreusError(f"{self.nom} a répondu sans appeler d'outil : {decision[:200]}")
             return decision
         except Exception as exc:
-            self.erreur = exc
+            if not self._mouvement_lance():
+                self.erreur = exc
             raise
 
 
@@ -277,11 +338,13 @@ class _Interface:
         observer_factory: Callable[[SandboxClient], SceneObserver],
         verifier_factory: Callable[[], ResultVerifier],
         model_factory: Callable[[], ToolCallingModel | None],
+        fallback_model_factory: Callable[[], ToolCallingModel | None] = lambda: None,
     ):
         self.api_factory = api_factory
         self.observer_factory = observer_factory
         self.verifier_factory = verifier_factory
         self.model_factory = model_factory
+        self.fallback_model_factory = fallback_model_factory
         self.robot = _RobotMission(api_factory)
         self.agent = self._nouvel_agent()
         self.compteur = 0
@@ -436,32 +499,53 @@ class _Interface:
             self.erreur_mission = f"Échec de la mission. {str(exc) or type(exc).__name__}"
 
     def _executer_avec_repli(self, agent: _AgentInterface, phrase: str) -> None:
-        nb_tours, attente = len(agent.memory.turns), agent.memory.pending
-        try:
-            modele_brut = self.model_factory()
-        except Exception as exc:
-            erreur_modele = exc
-        else:
-            modele = _ModeleSurveille(modele_brut, agent) if modele_brut is not None else None
-            try:
-                agent.run_agent(phrase, model=modele)
-            except OreusError as exc:
-                erreur_modele = exc
-            else:
-                erreur_modele = modele.erreur if modele is not None else None
+        """Oreus, puis Gemini (secours), puis le traitement déterministe.
 
-        if erreur_modele is not None:
-            self.robot.verifier_arret()
-            agent._log(
-                "repli_oreus", {}, result="Nouvel essai avec le traitement déterministe.",
-                error=str(erreur_modele),
-            )
-            # Le traitement déterministe réobserve et n'enregistre qu'une fois la consigne.
+        Chaque bascule laisse une ligne ``repli_oreus`` ou ``repli_gemini`` dans
+        le journal, avec la panne en ``error`` : l'écran dit quel niveau a décidé.
+        """
+        nb_tours, attente = len(agent.memory.turns), agent.memory.pending
+
+        def repartir_de_zero() -> None:
+            # Le niveau suivant réobserve et n'enregistre qu'une fois la consigne.
             del agent.memory.turns[nb_tours:]
             agent.memory.pending = attente
             agent.scene = agent.plan = agent.plan_id = None
             agent._plans.clear()
-            agent.process_instruction(phrase)
+
+        niveaux = (("Oreus", self.model_factory), ("Gemini", self.fallback_model_factory))
+        modeles: list[tuple[str, ToolCallingModel]] = []
+        for nom, fabrique in niveaux:
+            try:
+                modele = fabrique()
+            except Exception as exc:
+                agent._log(f"repli_{nom.lower()}", {}, result="Modèle non configuré.", error=str(exc))
+                continue
+            if modele is not None:
+                modeles.append((nom, modele))
+
+        if not modeles:
+            # Aucun modèle : script d'outils local, sans LLM.
+            agent.run_agent(phrase, model=None)
+            return
+
+        for position, (nom, modele) in enumerate(modeles):
+            if position:
+                repartir_de_zero()
+            surveille = _ModeleSurveille(modele, agent, nom)
+            try:
+                agent.run_agent(phrase, model=surveille)
+                erreur = surveille.erreur
+            except OreusError as exc:
+                erreur = exc
+            if erreur is None:
+                return
+            self.robot.verifier_arret()
+            suivant = modeles[position + 1][0] if position + 1 < len(modeles) else "le traitement déterministe"
+            agent._log(f"repli_{nom.lower()}", {}, result=f"Nouvel essai avec {suivant}.", error=str(erreur))
+
+        repartir_de_zero()
+        agent.process_instruction(phrase)
 
     def _publier_fin_mission(self) -> None:
         # Côté HTTP, on constate la fin du thread sans attendre ni prendre son verrou.
@@ -516,9 +600,12 @@ def create_app(
     observer_factory: Callable[[SandboxClient], SceneObserver] = _creer_observateur,
     verifier_factory: Callable[[], ResultVerifier] = _creer_verificateur,
     model_factory: Callable[[], ToolCallingModel | None] = make_model,
+    fallback_model_factory: Callable[[], ToolCallingModel | None] = _creer_gemini,
 ) -> Starlette:
     """Construit le serveur avec des dépendances remplaçables pour les tests."""
-    interface = _Interface(api_factory, observer_factory, verifier_factory, model_factory)
+    interface = _Interface(
+        api_factory, observer_factory, verifier_factory, model_factory, fallback_model_factory
+    )
     origine_env = os.environ.get("UI_ALLOWED_ORIGINS")
     origines = (
         _ORIGINES if origine_env is None

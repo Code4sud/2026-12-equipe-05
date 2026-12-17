@@ -29,6 +29,8 @@ const OBSERVATION_FR = {
   observe_scene: "Observation de la scène",
   detect_objects: "Détection des objets",
   repli_oreus: "Oreus indisponible : suite de la mission sans le LLM",
+  repli_oreus_gemini: "Oreus indisponible : bascule sur Gemini (secours)",
+  repli_gemini: "Gemini indisponible : suite de la mission sans le LLM",
   unknown: "Appel d’un outil non répertorié",
 };
 

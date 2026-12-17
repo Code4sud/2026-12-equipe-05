@@ -2,8 +2,9 @@
 # Relance la démo : coupe les serveurs restés ouverts, puis ouvre deux
 # fenêtres Terminal (backend agent et page), et enfin la page dans le navigateur.
 #
-#   interface/lancer_demo.sh              # avec Oreus si .env le configure
-#   interface/lancer_demo.sh --sans-oreus # agent déterministe uniquement
+#   interface/lancer_demo.sh              # Oreus, puis Gemini en secours, puis déterministe
+#   interface/lancer_demo.sh --sans-oreus # Gemini (si configuré), puis déterministe
+#   interface/lancer_demo.sh --sans-llm   # agent déterministe uniquement
 #
 # macOS uniquement (Terminal.app via osascript).
 
@@ -18,24 +19,26 @@ PYTHON="$RACINE/.venv/bin/python"
 
 MODE=tout
 AVEC_OREUS=1
+AVEC_GEMINI=1
 for argument in "$@"; do
   case "$argument" in
     --sans-oreus) AVEC_OREUS=0 ;;
+    --sans-llm) AVEC_OREUS=0; AVEC_GEMINI=0 ;;
     --backend) MODE=backend ;; # utilisé par la fenêtre du backend
-    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,9p' "$0"; exit 0 ;;
     *) echo "Option inconnue : $argument" >&2; exit 2 ;;
   esac
 done
 
-# Seules les variables OREUS_* sont lues dans .env, sans être affichées.
+# Seules les variables OREUS_* et GEMINI_* sont lues dans .env, sans être affichées.
 # (.env n'est lu par aucun module Python, et n'est pas chargeable par `source`.)
-charger_oreus() {
+charger_modeles() {
   local fichier="$RACINE/.env" ligne nom valeur
   [[ -f "$fichier" ]] || return 0
   while IFS= read -r ligne || [[ -n "$ligne" ]]; do
-    [[ "$ligne" =~ ^[[:space:]]*(OREUS_[A-Z_]+)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
+    [[ "$ligne" =~ ^[[:space:]]*((OREUS|GEMINI)_[A-Z_]+)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
     nom=${BASH_REMATCH[1]}
-    valeur=${BASH_REMATCH[2]}
+    valeur=${BASH_REMATCH[3]}
     valeur=${valeur%"${valeur##*[![:space:]]}"} # espaces de fin
     if [[ "$valeur" =~ ^\"(.*)\"$ || "$valeur" =~ ^\'(.*)\'$ ]]; then
       valeur=${BASH_REMATCH[1]}
@@ -46,12 +49,16 @@ charger_oreus() {
 
 if [[ $MODE == backend ]]; then
   cd "$RACINE"
-  if [[ $AVEC_OREUS -eq 1 ]]; then
-    charger_oreus
-    [[ -n "${OREUS_API_KEY:-}" ]] && echo "Oreus configuré depuis .env." || echo "Oreus absent : agent déterministe."
-  else
-    echo "Oreus désactivé (--sans-oreus) : agent déterministe."
+  charger_modeles
+  if [[ $AVEC_OREUS -eq 0 ]]; then
+    unset OREUS_BASE_URL OREUS_API_KEY OREUS_MODEL
   fi
+  if [[ $AVEC_GEMINI -eq 0 ]]; then
+    unset GEMINI_API_KEY
+  fi
+  [[ -n "${OREUS_MODEL:-}" ]] && echo "Oreus : configuré." || echo "Oreus : désactivé."
+  [[ -n "${GEMINI_API_KEY:-}" ]] && echo "Gemini (secours) : configuré." || echo "Gemini (secours) : désactivé."
+  echo "Dernier recours : agent déterministe."
   export UI_PORT=$PORT_BACKEND
   exec "$PYTHON" -m agent.ui_server
 fi
@@ -95,6 +102,7 @@ ouvrir_terminal() {
 
 option_oreus=""
 [[ $AVEC_OREUS -eq 0 ]] && option_oreus=" --sans-oreus"
+[[ $AVEC_GEMINI -eq 0 ]] && option_oreus=" --sans-llm"
 ouvrir_terminal "Backend agent :$PORT_BACKEND" "$(printf '%q' "$SCRIPT") --backend$option_oreus"
 ouvrir_terminal "Page :$PORT_PAGE" "python3 -m http.server $PORT_PAGE --bind 127.0.0.1"
 osascript -e 'tell application "Terminal" to activate' >/dev/null

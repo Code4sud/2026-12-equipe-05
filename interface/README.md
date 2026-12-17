@@ -11,11 +11,12 @@ Puis ouvrir http://127.0.0.1:8765.
 Pour la démo avec le backend (macOS), une seule commande coupe les serveurs restés ouverts (ports 8765, 8791 et 8790), ouvre deux fenêtres Terminal (backend agent et page) puis la page dans le navigateur :
 
 ```bash
-interface/lancer_demo.sh               # Oreus chargé depuis les variables OREUS_* de .env
-interface/lancer_demo.sh --sans-oreus  # agent déterministe uniquement
+interface/lancer_demo.sh               # Oreus, puis Gemini en secours, puis agent déterministe
+interface/lancer_demo.sh --sans-oreus  # Gemini (si configuré), puis agent déterministe
+interface/lancer_demo.sh --sans-llm    # agent déterministe uniquement
 ```
 
-Seules les variables `OREUS_*` de `.env` sont lues, sans être affichées. `window.AGENT_API_URL` doit être renseigné dans `config.local.js` (voir « Backend »).
+Seules les variables `OREUS_*` et `GEMINI_*` de `.env` sont lues, sans être affichées. Gemini (`GEMINI_API_KEY`, modèle `GEMINI_MODEL`, défaut `gemini-3.5-flash-lite`) est un secours pour les essais et la démo : il ne prend la main que si Oreus tombe avant tout mouvement, et le journal l'affiche (« Oreus indisponible : bascule sur Gemini (secours) »). Seuls la consigne et le résumé de la scène lui sont envoyés, jamais d'image. `window.AGENT_API_URL` doit être renseigné dans `config.local.js` (voir « Backend »).
 
 ## Organisation des modules
 
