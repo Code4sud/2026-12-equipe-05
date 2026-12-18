@@ -3,10 +3,16 @@ import json
 import pytest
 import requests
 
+from agent import llm
 from agent.llm import Comprehension, FallbackModel, OpenAICompatibleModel, modeles_configures
 
 QUESTION = '{"question": "Sur quel plateau ?"}'
 MESSAGES = [{"role": "user", "content": "Dépose le cube bleu."}]
+
+
+@pytest.fixture(autouse=True)
+def sans_pause(monkeypatch):
+    monkeypatch.setattr(llm, "PAUSE_PANNE_S", 0.0)
 
 
 class Modele:
@@ -117,7 +123,7 @@ def test_reponse_sans_json_renvoie_la_meme_demande():
     assert appels[0].startswith("Réponse sans JSON")
 
 
-def test_panne_passagere_puis_correction_dans_les_trois_essais():
+def test_panne_passagere_puis_correction():
     modele = Modele("Model provider request failed", '{"question": ""}', QUESTION)
     resultat, _ = FallbackModel([("oreus", modele)]).complete_json(MESSAGES, Comprehension)
     assert resultat.question
@@ -133,9 +139,22 @@ def test_une_seule_correction_puis_fournisseur_suivant():
     assert len(oreus.appels) == 2
 
 
-def test_trois_reponses_sans_json_passent_au_suivant():
-    oreus = Modele("échec", "échec", "échec")
+def test_panne_qui_dure_passe_au_suivant():
+    oreus = Modele(*["échec"] * llm.ESSAIS_MAX)
     gemini = Modele(QUESTION)
     _, fournisseur = FallbackModel([("oreus", oreus), ("gemini", gemini)]).complete_json(MESSAGES, Comprehension)
     assert fournisseur == "gemini"
-    assert len(oreus.appels) == 3
+    assert len(oreus.appels) == llm.ESSAIS_MAX
+
+
+def test_salve_de_pannes_oreus_est_absorbee():
+    # 18 décembre, S1 depuis la page : trois échecs en 1,3 s, puis règles locales.
+    oreus = Modele(*["Model provider request failed"] * 5, QUESTION)
+    _, fournisseur = FallbackModel([("oreus", oreus)]).complete_json(MESSAGES, Comprehension)
+    assert fournisseur == "oreus"
+
+
+def test_panne_trop_longue_ne_bloque_pas_la_demo(monkeypatch):
+    monkeypatch.setattr(llm, "DUREE_MAX_PANNE_S", 0.0)
+    oreus = Modele("échec")
+    assert FallbackModel([("oreus", oreus)]).complete_json(MESSAGES, Comprehension) is None

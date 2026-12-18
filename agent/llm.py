@@ -17,6 +17,11 @@ from agent.oreus import OreusError, chat_completions_url, post_chat_completion
 
 _GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
 _GEMINI_MODELE = "gemini-3.5-flash-lite"
+# Panne passagère d'Oreus, mesurée le 18 décembre : 11 appels sur 24 en échec,
+# par salves de 6 s au plus. On insiste, avec une pause, sans bloquer la démo.
+ESSAIS_MAX = 8
+PAUSE_PANNE_S = 1.0
+DUREE_MAX_PANNE_S = 20.0
 _Texte = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 _Contrat = TypeVar("_Contrat", bound=BaseModel)
 
@@ -105,7 +110,8 @@ class FallbackModel:
         for fournisseur, modele in self.fournisseurs:
             dialogue = messages.copy()
             corrections = 0
-            for essai in (1, 2, 3):
+            depart = time.monotonic()
+            for essai in range(1, ESSAIS_MAX + 1):
                 if self.verifier_arret is not None:
                     self.verifier_arret()
                 debut = time.monotonic()
@@ -155,6 +161,10 @@ class FallbackModel:
                 if resultat is not None:
                     return resultat, fournisseur
                 if sans_json:
+                    if time.monotonic() - depart + PAUSE_PANNE_S >= DUREE_MAX_PANNE_S:
+                        break
+                    if essai < ESSAIS_MAX:
+                        time.sleep(PAUSE_PANNE_S)
                     continue  # même dialogue, nouvel essai
                 # Panne du service, ou JSON déjà corrigé une fois : fournisseur suivant.
                 if correction is None or corrections >= 1:
