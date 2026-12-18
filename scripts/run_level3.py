@@ -64,6 +64,8 @@ def lancer(args: argparse.Namespace) -> int:
         try:
             if not args.sans_reset:
                 reset_sandbox(api)
+                # Les erreurs 500 du redémarrage ne veulent pas dire « bras bloqué ».
+                api.cause_blocage = None
             result, agent = run_seed(api, args.scenario, seed, phrase=args.consigne, replies=args.reponse)
         except (SandboxError, SafetyError, TimeoutError) as exc:
             print(f"seed interrompue : {exc}")
