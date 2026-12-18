@@ -35,7 +35,7 @@ from config.settings import (
     SAFE_POSE,
 )
 from robot.kinematics import jaw_offset_for, vertical_path
-from robot.robot_api import NotReadyError, SandboxClient, SandboxError
+from robot.robot_api import MotionFailedError, NotReadyError, SandboxClient, SandboxError
 from robot.safety import SafetyError, check_limits, check_workspace, emergency_stop
 
 # Erreurs qui coupent le plan : transport, MoveIt, robot occupé, timeout.
@@ -134,6 +134,26 @@ def _run(api: SandboxClient, trace, observer, action, *args) -> Dict[str, Any]:
     return trace
 
 
+def _turned_path(x, y, approach_z, z, yaw_deg, offset, refused) -> list[dict[str, float]] | None:
+    """Même descente, pince tournée d'un quart de tour environ. ``None`` si impossible."""
+    try:
+        return vertical_path(x, y, approach_z, z, yaw_deg=0.0 if yaw_deg is None else yaw_deg,
+                             jaw_offset=offset, avoid_roll=refused[0]["wrist_roll"])
+    except SafetyError:
+        return None
+
+
+def _way_up(api: Any, path: Sequence[dict[str, float]]) -> list[dict[str, float]]:
+    """Points du trajet à remonter depuis l'endroit où la descente s'est arrêtée."""
+    state = _read(api, "get_state")
+    try:
+        now = state["joints"]["data"]
+        reached = min(range(len(path)), key=lambda i: sum(abs(now[k] - v) for k, v in path[i].items()))
+    except (TypeError, KeyError):
+        reached = len(path) - 1
+    return list(path[max(reached - 1, 0)::-1])
+
+
 # --- séquences de base ------------------------------------------------------
 
 
@@ -194,7 +214,21 @@ def execute_pick(
 
     travel("approach", approach_z, approach)
     step("open", f"pince {opening:.1f}°", _open_if_needed, api, opening)
-    travel("lower", z, descent)
+    try:
+        travel("lower", z, descent)
+    except MotionFailedError as exc:
+        # Un refus de MoveIt ne dépend pas du hasard : refaire le même geste échoue
+        # encore. Pince tournée, le même cube s'atteint (constaté le 18 décembre,
+        # S9 seed 6115, grand cube à 5 cm d'une balle).
+        turned = (_turned_path(x, y, approach_z, z, yaw_deg, offset, path)
+                  if exc.status == "planning_failed" and settings.GRASP_MODE == "joints" else None)
+        if turned is None:
+            raise
+        way_up, path = _way_up(api, path), turned
+        retry_up, retry_down = path[-2:-1], path[-1:]
+        ascent = path[-2::-1]
+        travel("approach", approach_z, way_up + path[:1])
+        travel("lower", z, path[1:])
     closure = None
 
     def close():

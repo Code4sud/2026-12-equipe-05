@@ -150,6 +150,7 @@ def _solutions(
 def _solve_path(
     points: Sequence[tuple[float, float, float]], *, yaw_deg: float | None,
     max_tilt_deg: float, jaw_offset: float, vary_tilt: bool = False,
+    avoid_roll: float | None = None,
 ) -> list[dict[str, float]]:
     if (not 0 <= max_tilt_deg < 90 or not math.isfinite(jaw_offset)
             or (yaw_deg is not None and not math.isfinite(yaw_deg))
@@ -173,10 +174,11 @@ def _solve_path(
                              for key, path in paths.items() if key in solutions}
                 if not paths:
                     break
+            paths = _turned(paths, avoid_roll)
             if paths:
                 return min(paths.values(), key=lambda path: abs(path[0]["wrist_roll"]))
     if vary_tilt:
-        path = _varying_tilt_path(points, yaw, max_tilt_deg, count, jaw_offset)
+        path = _varying_tilt_path(points, yaw, max_tilt_deg, count, jaw_offset, avoid_roll)
         if path is not None:
             return path
     x, y, z = points[-1]
@@ -186,12 +188,20 @@ def _solve_path(
     )
 
 
+def _turned(paths, avoid_roll):
+    """Trajets dont le poignet est tourné d'au moins 45° par rapport à ``avoid_roll``."""
+    if avoid_roll is None:
+        return paths
+    return {key: path for key, path in paths.items()
+            if abs(path[0]["wrist_roll"] - avoid_roll) >= 45}
+
+
 # Écart horizontal maximal de la pointe à mi-chemin entre deux points d'une
 # descente à inclinaison variable (interpolation articulaire de MoveIt).
 _MAX_DRIFT_M = 0.004
 
 
-def _varying_tilt_path(points, yaw, max_tilt_deg, count, jaw_offset):
+def _varying_tilt_path(points, yaw, max_tilt_deg, count, jaw_offset, avoid_roll=None):
     """Descente dont l'inclinaison change d'un point à l'autre, même posture partout.
 
     Près de la base, la pince doit être verticale en bas et inclinée en haut :
@@ -216,6 +226,7 @@ def _varying_tilt_path(points, yaw, max_tilt_deg, count, jaw_offset):
             }
         if not best:
             return None
+    best = _turned(best or {}, avoid_roll)
     return min(best.values(), key=lambda path: abs(path[0]["wrist_roll"])) if best else None
 
 
@@ -242,9 +253,12 @@ def jaw_offset_for(size: str | None) -> float:
 
 def vertical_path(
     x: float, y: float, approach_z: float, target_z: float, *, yaw_deg: float | None = None,
-    jaw_offset: float | None = None,
+    jaw_offset: float | None = None, avoid_roll: float | None = None,
 ) -> list[dict[str, float]]:
-    """Prévalide et calcule les cibles du haut vers le bas, approche comprise."""
+    """Prévalide et calcule les cibles du haut vers le bas, approche comprise.
+
+    ``avoid_roll`` demande une autre orientation de pince que cet angle de poignet.
+    """
     check_workspace(x, y, approach_z)
     check_workspace(x, y, target_z)
     if approach_z <= target_z:
@@ -255,11 +269,11 @@ def vertical_path(
     offset = OPEN_JAW_OFFSET_M if jaw_offset is None else jaw_offset
     try:
         return _solve_path(points, yaw_deg=yaw_deg, max_tilt_deg=GRASP_MAX_TILT_DEG,
-                           jaw_offset=offset)
+                           jaw_offset=offset, avoid_roll=avoid_roll)
     except KinematicsError:
         pass
     # Repli près de la base : inclinaison variable, points tous les 1 cm.
     count = max(2, math.ceil((approach_z - target_z) / 0.01))
     points = [(x, y, approach_z + (target_z - approach_z) * i / count) for i in range(count + 1)]
     return _solve_path(points, yaw_deg=yaw_deg, max_tilt_deg=GRASP_MAX_TILT_DEG,
-                       jaw_offset=offset, vary_tilt=True)
+                       jaw_offset=offset, vary_tilt=True, avoid_roll=avoid_roll)

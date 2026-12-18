@@ -71,12 +71,10 @@ FACE_MIN_AREA_PX = {"small": 500, "large": 1030}
 # Mesuré : grands 972 à 974, petits 982 à 984.
 TOP_DEPTH_MM = {"large": (965, 978), "small": (979, 990)}
 
-# Forme : circularité 4πA/P² du contour complet. Cube vu de dessus ≈ 0,79
-# (carré, π/4), balle ≈ 0,87 à 0,90. Loin du centre de l'image, les faces
-# latérales arrondissent le contour d'un cube : la surface du blob départage
-# (balles 427 à 444 px, cubes aussi ronds plus de 740 px).
-BALL_MIN_CIRCULARITY = 0.84
-BALL_MAX_AREA_PX = 600
+# Forme : part du plus petit cercle englobant que remplit le blob. Mesuré sur
+# 126 objets (scènes enregistrées et essais) : balles 0,96 à 1,01, petites ou
+# grosses ; cubes 0,76 au plus, même de biais ou loin du centre de l'image.
+BALL_MIN_FILL = 0.88
 
 # Profondeur : fenêtre de lecture autour du centre (rayon en pixels).
 DEPTH_WINDOW_PX = 2
@@ -205,11 +203,9 @@ def detect_size(top_face_area_px: float) -> str:
     return "large" if top_face_area_px >= SIZE_AREA_THRESHOLD_PX else "small"
 
 
-def _circularity(contour: np.ndarray) -> float:
-    perimeter = cv2.arcLength(contour, True)
-    if perimeter == 0:
-        return 0.0
-    return 4 * math.pi * cv2.contourArea(contour) / perimeter**2
+def _circle_fill(contour: np.ndarray, area_px: int) -> float:
+    radius = cv2.minEnclosingCircle(contour)[1]
+    return area_px / (math.pi * radius ** 2) if radius else 0.0
 
 
 def _centroid(mask: np.ndarray) -> tuple[int, int]:
@@ -320,7 +316,7 @@ def detect_cubes(rgb: np.ndarray, depth: Optional[np.ndarray] = None) -> list[De
             contours, _ = cv2.findContours(blob, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
             contour = max(contours, key=cv2.contourArea)
             blob_area = int(blob.sum())
-            if blob_area <= BALL_MAX_AREA_PX and _circularity(contour) >= BALL_MIN_CIRCULARITY:
+            if _circle_fill(contour, blob_area) >= BALL_MIN_FILL:
                 (cu, cv_), _ = cv2.minEnclosingCircle(contour)
                 detections = [Detection("ball", color, int(round(cu)), int(round(cv_)), blob_area)]
             else:

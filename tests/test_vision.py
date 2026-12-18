@@ -144,6 +144,15 @@ def test_balls_are_not_cubes(name, color):
     assert all(b.size is None for b in balls)
 
 
+def test_a_large_ball_is_not_a_large_cube():
+    # Vue après trois dépôts, 18 décembre : la grosse balle jaune comptait comme un cube.
+    objects = detect_cubes(*load("S9_seed6115"))
+    assert sorted((o.type, o.color) for o in objects) == [
+        ("ball", "red"), ("ball", "yellow"),
+        ("cube", "blue"), ("cube", "blue"), ("cube", "blue"), ("cube", "yellow"),
+    ]
+
+
 @pytest.mark.parametrize("gap", [0.0, 0.001, 0.002, 0.005])
 @pytest.mark.parametrize("sides", [(SMALL, SMALL), (LARGE, LARGE), (SMALL, LARGE), (SMALL,) * 3])
 def test_touching_cubes_of_the_same_color_are_split(sides, gap):
