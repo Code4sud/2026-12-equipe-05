@@ -147,7 +147,9 @@ Le script réinitialise la sandbox avant chaque seed : charger un scénario lais
 
 **S9.** Sans règles, ou avec plusieurs objets possibles, l'agent pose une question et n'envoie aucun `/move/*`. `Agent.answer` reprend la mission avec la réponse. Le journal montre `ask_clarification`, `user_answer`, puis les mouvements. Après `MAX_ATTEMPTS` réponses incomprises, la mission s'arrête. Les balles restent en place, sauf si une règle les vise.
 
-S6 à S9 sont testés sur des scènes enregistrées et un bras simulé. Une exécution complète de S7, S8 et S9 dans Gazebo reste à faire.
+S6 à S9 sont testés sur des scènes enregistrées et un bras simulé. Dans Gazebo, le 18 décembre, règles locales, photo finale contrôlée : S5 seed 1 réussi ; S9 seed 1 réussi avec « Les cubes rouges sur le plateau rouge, laisse les autres objets en place. » (un cube à déplacer). S9 seed 1 a échoué avec les cubes bleus vers le plateau bleu, déjà occupé, et la sandbox est tombée pendant l'essai. S6, S7, S8 et le tri complet de S9 restent à essayer avec ce code.
+
+`run_level3.py` écarte le bras du champ de la caméra avant de donner la consigne. Ces deux mouvements de préparation précèdent la question de S9 ; l'agent, lui, n'en commande aucun avant la réponse.
 
 ## Vérification du résultat (#10)
 
