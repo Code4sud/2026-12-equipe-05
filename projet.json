@@ -4,7 +4,7 @@
   "description": "Construire un agent qui est capable d'observer, décider, agir, controler et corrige.",
   "ecoles": ["EPITECH", "Simplon"],
   "stack": ["Python", "JavaScript"],
-  "demo": "",
+  "demo": "https://code4sud.github.io/2026-12-equipe-05/",
   "video": "",
   "captures": []
 }
