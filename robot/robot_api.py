@@ -410,8 +410,11 @@ class SandboxClient:
                 except MotionFailedError:
                     pass  # l'angle fait foi (ex. « Action canceled » d'une commande précédente)
             return {**body, "gripper": angle}
-        if closing and angle <= start - GRIPPER_MIN_TRAVEL:
-            # Pince bloquée avant la cible : un objet est entre les mâchoires.
+        if closing and angle <= start - GRIPPER_TOLERANCE:
+            # Pince bloquée avant la cible : un objet est entre les mâchoires. Une
+            # course courte suffit (_wait_gripper a déjà attendu la fin de l'ordre) :
+            # gros objet, presque au contact avant la fermeture. La caméra de la
+            # pince confirme ensuite la prise.
             # Elle peut rester « en cours » tant qu'elle serre : attente courte.
             if WAIT_MODE == "idle":
                 try:

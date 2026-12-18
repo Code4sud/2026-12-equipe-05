@@ -215,7 +215,7 @@ def validate_plan(plan: Plan, scene: Scene) -> Plan:
         grasp = _waypoint(action, "saisie")
         _check_reach(
             grasp.position, f"cube hors de portée ({action.object_id})",
-            yaw_deg=objects[action.object_id].yaw_deg, size=objects[action.object_id].size,
+            yaw_deg=objects[action.object_id].yaw_deg, size=_grasp_size(objects[action.object_id]),
         )
         if action.destination_id is not None:
             drop = _waypoint(action, "dépôt")
@@ -274,7 +274,7 @@ def to_controller_steps(plan: Plan, scene: Scene) -> list[dict[str, Any]]:
         grasp = _waypoint(action, "saisie")
         x, y = _driven_point(grasp.position.x, grasp.position.y)
         obj = objects[action.object_id]
-        pick = {"type": "pick", "x": x, "y": y, "z": grasp.position.z, "size": obj.size or "small"}
+        pick = {"type": "pick", "x": x, "y": y, "z": grasp.position.z, "size": _grasp_size(obj)}
         if settings.GRASP_MODE == "joints" and obj.yaw_deg is not None:
             pick["yaw_deg"] = obj.yaw_deg
         steps.append(pick)
@@ -399,12 +399,12 @@ def _plan_from_moves(moves: list[_Move], scene: Scene, skip_placed: bool) -> Pla
     # Dès qu'un grand cube est sur le plateau, les dépôts y sont plus espacés.
     with_large = {
         tray.id for tray in scene.platforms
-        if any(obj.size == "large" and obj.id not in moving and _is_on(obj, tray) for obj in scene.objects)
+        if any(_grasp_size(obj) == "large" and obj.id not in moving and _is_on(obj, tray) for obj in scene.objects)
     }
 
     actions = []
     for move in todo:
-        large = move.obj.size == "large" or move.tray.id in with_large
+        large = _grasp_size(move.obj) == "large" or move.tray.id in with_large
         drop = _drop_point(move.tray, occupied[move.tray.id], DROP_SPACING_LARGE if large else DROP_SPACING)
         occupied[move.tray.id].append(drop)
         if large:
@@ -443,10 +443,10 @@ def _pick_action(obj: SceneObject) -> PlanAction:
         # du cube. Avancer la pointe pour centrer les doigts à cette hauteur.
         try:
             path = vertical_path(x, y, APPROACH_Z, grasp_z, yaw_deg=obj.yaw_deg,
-                                 jaw_offset=jaw_offset_for(obj.size))
+                                 jaw_offset=jaw_offset_for(_grasp_size(obj)))
         except SafetyError as exc:
             raise ReachError(f"cube hors de portée ({obj.id}) : {exc}") from exc
-        _, rotation = forward(path[-1], jaw_offset=jaw_offset_for(obj.size))
+        _, rotation = forward(path[-1], jaw_offset=jaw_offset_for(_grasp_size(obj)))
         direction = rotation[:, 2]
         avance = (obj.position.z - grasp_z) / -direction[2]
         x += float(avance * direction[0])
@@ -513,8 +513,19 @@ def _driven_point(x: float, y: float) -> tuple[float, float]:
     return x * scale, y * scale
 
 
+def _grasp_size(obj: SceneObject) -> str:
+    """Ouverture de pince à utiliser. La vision ne donne pas de taille aux balles : leur hauteur tranche.
+
+    Constaté le 18 décembre, S9 seed 918 : grosse balle saisie avec l'ouverture
+    des petits objets, pince bloquée après 5° et prise jugée ratée, balle en main.
+    """
+    if obj.type == "ball" and obj.position is not None and obj.position.z is not None:
+        return "large" if settings.BALL_LARGE_TOP_Z <= obj.position.z <= settings.PLACED_TOP_Z_MAX else "small"
+    return obj.size or "small"
+
+
 def _grasp_z(obj: SceneObject) -> float:
-    return GRASP_Z_LARGE if obj.size == "large" else GRASP_Z_SMALL
+    return GRASP_Z_LARGE if _grasp_size(obj) == "large" else GRASP_Z_SMALL
 
 
 def _require_position(item: SceneObject | Platform) -> SceneObject | Platform:

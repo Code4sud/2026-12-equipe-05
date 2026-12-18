@@ -181,6 +181,10 @@ TRAY_HALF_SIZE = float(os.environ.get("TRAY_HALF_SIZE", "0.053"))
 # environ 0,005 (petit cube) et 0,015 (grand). Au-delà, il est encore tenu.
 PLACED_TOP_Z_MAX = float(os.environ.get("PLACED_TOP_Z_MAX", "0.025"))
 
+# Dessus d'une balle à partir duquel elle se saisit comme un grand cube (mètres).
+# Mesuré : 0,005 pour une petite balle (25 mm), 0,016 pour une grosse (36 mm).
+BALL_LARGE_TOP_Z = float(os.environ.get("BALL_LARGE_TOP_Z", "0.010"))
+
 # Écart entre deux cubes déposés sur un même plateau (mètres). Doit rester
 # inférieur à TRAY_HALF_SIZE pour que les dépôts décalés restent sur le plateau.
 DROP_SPACING = float(os.environ.get("DROP_SPACING", "0.03"))

@@ -53,7 +53,7 @@ from agent.suivi_tri import SuiviTri
 from config import settings
 from config.settings import APPROACH_Z, GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS
 from robot.kinematics import jaw_offset_for, vertical_path
-from robot.robot_api import SandboxClient, SandboxError
+from robot.robot_api import SandboxClient, SandboxError, SandboxRestartedError
 from robot.robot_controller import GraspFailedError, clear_view, execute_plan
 from robot.safety import SafetyError, emergency_stop
 
@@ -443,11 +443,29 @@ class Agent:
                 self.last_error = str(exc)
                 raise GraspError(self.last_error) from exc
             if place:
-                trace += self._execute(place, [index])
+                trace += self._place_held(place, index)
         return trace
+
+    def _place_held(self, place: list[dict[str, Any]], index: int) -> list[dict[str, Any]]:
+        """Dépôt d'un objet tenu. Un échec avant l'ouverture de la pince est repris sur place.
+
+        Ranger le bras emporterait l'objet hors de la table, où la photo suivante
+        ne le reconnaît plus (constaté le 18 décembre).
+        """
+        start = len(self.journal)
+        try:
+            return self._execute(place, [index], park_on_error=False)
+        except AgentError as exc:
+            released = any(entry.name == "robot_step" and entry.arguments.get("step") == "open"
+                           for entry in self.journal[start:])
+            if released or isinstance(exc.__cause__, (SafetyError, SandboxRestartedError)):
+                self._clear_view()
+                raise
+        return self._execute(place, [index])
 
     def _execute(
         self, steps: list[dict[str, Any]], actions: list[int], *, action_terminee: bool = True,
+        park_on_error: bool = True,
     ) -> list[dict[str, Any]]:
         """Étapes du contrôleur. Un échec (MoveIt ``success: false``, timeout) coupe tout."""
         def suivre(index, trace):
@@ -463,7 +481,8 @@ class Agent:
             return execute_plan(self._api, steps, observer=suivre)
         except _CONTROLLER_ERRORS as exc:
             emergency_stop(self._api)
-            self._clear_view()
+            if park_on_error:
+                self._clear_view()
             self.last_error = str(exc)
             raise AgentError(f"échec du contrôleur : {exc}") from exc
 
