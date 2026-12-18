@@ -1,10 +1,14 @@
 {
   "nom": "Avion3",
-  "pitch": "Un agent IA sécurisé qui exécute des consignes données en une série d'actions ",
-  "description": "Construire un agent qui est capable d'observer, décider, agir, controler et corrige.",
+  "pitch": "Un agent IA sécurisé qui exécute des consignes données en une série d'actions",
+  "description": "Aujourd'hui, faire travailler un bras robotique demande de programmer chaque mouvement en coordonnées. Avion3 est un agent IA à qui l'on parle en français : « Range les cubes par couleur », « Prends le troisième cube bleu à gauche du dernier jaune ». Il regarde la scène avec les caméras, choisit les objets, pilote le bras SO-101 simulé, puis vérifie le résultat sur une nouvelle image ; il recommence si un dépôt rate et demande une précision si la consigne est ambiguë. En trois jours, nous avons construit la vision (couleurs, tailles, cubes et balles), la calibration caméra-robot, un planificateur sans coordonnées écrites en dur, un agent orchestré par Oreus qui ne donne jamais au modèle la main sur les mouvements, et une interface qui montre en direct ce que l'agent voit, décide et vérifie.",
   "ecoles": ["EPITECH", "Simplon"],
   "stack": ["Python", "JavaScript"],
   "demo": "https://code4sud.github.io/2026-12-equipe-05/",
   "video": "",
-  "captures": []
+  "captures": [
+    "captures/s6-observation.jpg",
+    "captures/s9-saisie-cube-bleu.jpg",
+    "captures/s9-depot-cube-jaune.jpg"
+  ]
 }
