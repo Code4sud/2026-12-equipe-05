@@ -8,7 +8,11 @@ Depuis la racine du dépôt, VPN Tailscale connecté :
 
 La sandbox est réinitialisée avant chaque seed : charger un scénario laisse
 les objets du précédent sur la table. ``--sans-reset`` l'évite. Le journal
-montre la question, la réponse, puis les actions.
+montre la question, la réponse, puis les actions. Les photos finales vont
+dans ``logs/banc/``.
+
+Le script s'arrête si la page de démo lance une mission : deux pilotes sur le
+même bras se gênent sans que l'un voie l'autre.
 """
 
 import argparse
@@ -19,8 +23,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from agent.scenarios import PHRASES, format_journal, reset_sandbox, run_seed  # noqa: E402
-from robot.robot_api import SandboxClient, SandboxError  # noqa: E402
+from robot.robot_api import SandboxError  # noqa: E402
 from robot.safety import SafetyError  # noqa: E402
+from scripts.essais import ClientEssai, dossier_essai, exclusivite, photos  # noqa: E402
 
 CHOICES = ("S5", "S6", "S7", "S8", "S9")
 
@@ -35,9 +40,24 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+class ClientScenario(ClientEssai):
+    """La démo peut être éteinte ; allumée, elle est prioritaire."""
+
+    demo_obligatoire = False
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
-    api = SandboxClient(http_timeout=90)
+    try:
+        with exclusivite(demo_obligatoire=False):
+            return lancer(args)
+    except RuntimeError as exc:  # démo occupée, ou autre essai en cours
+        print(f"\nessai arrêté, aucun autre ordre envoyé : {exc}")
+        return 1
+
+
+def lancer(args: argparse.Namespace) -> int:
+    api = ClientScenario(http_timeout=90)
     failed = False
     for seed in args.seed:
         print(f"\n=== {args.scenario}  seed {seed} ===\nconsigne : {args.consigne or PHRASES[args.scenario]}")
@@ -52,6 +72,7 @@ def main(argv: list[str] | None = None) -> int:
         for line in format_journal(agent):
             print(line)
         print(result.status, "|", result.clarification_question or result.explanation)
+        photos(api, dossier_essai(f"{args.scenario}_seed{seed}"), "fin")
         failed = failed or not result.success
     return 1 if failed else 0
 

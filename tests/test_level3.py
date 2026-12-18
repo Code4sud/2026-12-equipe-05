@@ -12,7 +12,7 @@ from agent.perception import StaticSceneObserver
 from agent.planner import build_plan, sort_assignments
 from agent.scenarios import PHRASES, format_journal, reset_sandbox, run_seed
 from robot.robot_api import SandboxError
-from scripts import run_level3
+from scripts import essais, run_level3
 from tests.test_scenarios import FakeRobot
 from tests.test_sort import World, cube, run, scene
 from verification import SceneVerifier, verify_mission
@@ -312,17 +312,62 @@ def test_reset_waits_for_the_sandbox():
         reset_sandbox(ResetRobot(down=10**9), timeout=0.01, pause=0)
 
 
-def test_level3_script_passes_rules_and_answers(monkeypatch, capsys):
+def test_level3_script_passes_rules_and_answers(monkeypatch, capsys, tmp_path):
     calls = []
 
     def fake_run(api, scenario, seed, *, phrase, replies):
         calls.append((scenario, seed, phrase, replies))
         raise SandboxError("panne")
 
-    monkeypatch.setattr(run_level3, "SandboxClient", lambda **_: object())
+    monkeypatch.setattr(essais, "verifier_demo", lambda *_: None)
+    monkeypatch.setattr(essais, "DOSSIER", tmp_path)
     monkeypatch.setattr(run_level3, "reset_sandbox", lambda api: calls.append("reset"))
     monkeypatch.setattr(run_level3, "run_seed", fake_run)
     code = run_level3.main(["S8", "--seed", "1", "--seed", "2", "--consigne", "règles", "--reponse", "oui"])
     assert code == 1
     assert calls == ["reset", ("S8", 1, "règles", ["oui"]), "reset", ("S8", 2, "règles", ["oui"])]
     assert "seed interrompue : panne" in capsys.readouterr().out
+
+
+def test_level3_script_yields_to_the_demo_page(monkeypatch, capsys, tmp_path):
+    # 18 décembre : une mission lancée depuis la page pendant S5, ordres mêlés.
+    sent = []
+    states = iter([{"running": False}, {"running": False}, {"running": True}])
+
+    class Reply:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"mission": next(states)}
+
+    monkeypatch.setattr(essais, "DOSSIER", tmp_path)
+    monkeypatch.setattr(essais.requests, "get", lambda *_a, **_k: Reply())
+
+    class Accepted:
+        text = ""
+
+    def post(self, method, path, **_):
+        sent.append(path)
+        return Accepted()
+
+    monkeypatch.setattr(essais.SandboxClient, "_request", post)
+
+    def two_orders(api, scenario, seed, **_):
+        api._request("POST", "/move/joints/manipulator")
+        api._request("POST", "/move/joints/manipulator")
+
+    monkeypatch.setattr(run_level3, "run_seed", two_orders)
+    assert run_level3.main(["S5", "--seed", "1", "--seed", "2", "--sans-reset"]) == 1
+    assert sent == ["/move/joints/manipulator"]
+    assert "Démo occupée" in capsys.readouterr().out
+
+
+def test_the_demo_page_may_be_off(monkeypatch):
+    def refused(*_a, **_k):
+        raise essais.requests.ConnectionError
+
+    monkeypatch.setattr(essais.requests, "get", refused)
+    assert essais.verifier_demo(False) is None
+    with pytest.raises(essais.requests.ConnectionError):
+        essais.verifier_demo()

@@ -13,8 +13,14 @@ from robot.robot_api import SandboxClient, SandboxError
 DOSSIER = Path(__file__).resolve().parents[1] / "logs" / "banc"
 
 
-def verifier_demo():
-    reponse = requests.get("http://127.0.0.1:8791/ui/state", timeout=5)
+def verifier_demo(obligatoire=True):
+    """Refuse si la démo occupe le bras. Démo éteinte : erreur, sauf si ``obligatoire`` est faux."""
+    try:
+        reponse = requests.get("http://127.0.0.1:8791/ui/state", timeout=5)
+    except requests.ConnectionError:
+        if obligatoire:
+            raise
+        return None
     reponse.raise_for_status()
     mission = reponse.json()["mission"]
     if mission["running"] is not False or mission.get("loading"):
@@ -23,20 +29,21 @@ def verifier_demo():
 
 
 @contextmanager
-def exclusivite():
+def exclusivite(demo_obligatoire=True):
     DOSSIER.mkdir(parents=True, exist_ok=True)
     with (DOSSIER / ".verrou").open("a") as fichier:
         try:
             fcntl.flock(fichier, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise RuntimeError("Un autre essai utilise déjà la sandbox.") from None
-        yield verifier_demo()
+        yield verifier_demo() if demo_obligatoire else verifier_demo(False)
 
 
 class ClientEssai(SandboxClient):
     """Refuse les ordres si la démo a pris la main depuis le début de l'essai."""
 
     cause_blocage = None
+    demo_obligatoire = True
 
     @property
     def bloque(self):
@@ -57,7 +64,7 @@ class ClientEssai(SandboxClient):
 
     def _request(self, method, path, **kwargs):
         if method == "POST":
-            verifier_demo()
+            verifier_demo() if self.demo_obligatoire else verifier_demo(False)
             if self.bloque and path.startswith("/move/") and path != "/move/stop":
                 raise SandboxError("Bras bloqué, reset nécessaire.")
         try:

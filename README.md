@@ -132,7 +132,7 @@ python scripts/run_level3.py S8 --seed 1 --consigne "Les cubes rouges sur le pla
 python scripts/run_level3.py S9 --seed 1 --reponse "Les cubes sur le plateau de leur couleur."
 ```
 
-Le script réinitialise la sandbox avant chaque seed : charger un scénario laisse les objets du précédent sur la table.
+Le script réinitialise la sandbox avant chaque seed : charger un scénario laisse les objets du précédent sur la table. Il s'arrête si la page de démo de ce poste lance une mission, pour ne jamais piloter le bras à deux. Il ne voit pas les autres ordinateurs.
 
 **S5, critère de succès.** S5 n'a aucun plateau : le geste attendu est une saisie seule, sans dépôt. Observé dans Gazebo le 17 décembre (seeds 1 et 3) : le cube reste dans la pince après la levée. La mission réussit si les deux contrôles passent :
 
