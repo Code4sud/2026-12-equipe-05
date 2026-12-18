@@ -117,6 +117,17 @@ def test_closing_that_starts_after_the_short_delay_is_still_a_grasp(monkeypatch)
     assert result["gripper"] == 17.5
 
 
+@pytest.mark.parametrize("drift", [26.0, 25.0])
+def test_a_drift_before_closing_is_not_a_stop(monkeypatch, drift):
+    # S5 seed 1, 18 décembre : 25,5 puis 26,0 immobile, jugé raté en 2,5 s,
+    # alors que la pince se fermait ensuite sur le cube (17,5).
+    monkeypatch.setattr(robot_api, "GRIPPER_DEPART_TIMEOUT", 5.0)
+    api = FakeSandbox(start=25.5, trajectory=[drift] * 8 + [21.0, 17.5] + [17.5] * 8, http_status=500)
+    result = api.move_gripper(0.0)
+    assert result["blocked"] is True
+    assert result["gripper"] == 17.5
+
+
 def test_gripper_that_did_not_move_raises():
     api = FakeSandbox(start=17.0, trajectory=[17.0] * 200, http_status=500)
     with pytest.raises(MotionFailedError, match="17.0 degrés au lieu de 60.0"):

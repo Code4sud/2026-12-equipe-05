@@ -357,7 +357,7 @@ class SandboxClient:
         Les indicateurs de mouvement de /state/robot passent à « occupé » avec
         retard et la pince met plusieurs secondes : on juge donc sur l'angle.
         Il se fige soit sur la cible, soit sur un objet tenu entre les mâchoires.
-        Sans aucun mouvement après GRIPPER_DEPART_TIMEOUT, on rend l'angle tel quel.
+        Sans vraie course vers la cible après GRIPPER_DEPART_TIMEOUT, on rend l'angle tel quel.
         """
         began = time.monotonic()
         deadline = began + self.idle_timeout
@@ -371,7 +371,10 @@ class SandboxClient:
             # Ouverture assez large : inutile d'attendre la fin de course lente.
             if opening and WAIT_MODE == "tolerance" and angle >= target - GRIPPER_OPEN_TOLERANCE:
                 return angle
-            moved = abs(angle - start) > GRIPPER_STEADY_DEG
+            # Un demi-degré de dérive après l'ouverture n'est pas un départ : il faut
+            # une vraie course vers la cible (constaté le 18 décembre, S5 seed 1).
+            travel = angle - start if opening else start - angle
+            moved = travel >= GRIPPER_MIN_TRAVEL
             if previous is not None and abs(angle - previous) <= GRIPPER_STEADY_DEG:
                 steady += 1
             else:
