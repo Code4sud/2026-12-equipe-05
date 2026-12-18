@@ -21,6 +21,9 @@ HTTP_TIMEOUT = float(os.environ.get("SANDBOX_HTTP_TIMEOUT", "30.0"))
 
 # Délai maximal de wait_until_idle() avant TimeoutError, en secondes.
 IDLE_TIMEOUT = float(os.environ.get("SANDBOX_IDLE_TIMEOUT", "60.0"))
+# Pendant une mission, attente maximale du retour de la sandbox après une coupure
+# (secondes). Constaté le 18 décembre : connexions fermées, retour en 5 à 30 s.
+RECONNECT_TIMEOUT = float(os.environ.get("SANDBOX_RECONNECT_TIMEOUT", "45.0"))
 
 # Fréquence de sondage de /state/robot dans wait_until_idle(), en secondes.
 POLL_INTERVAL = float(os.environ.get("SANDBOX_POLL_INTERVAL", "0.25"))

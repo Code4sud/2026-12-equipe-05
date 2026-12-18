@@ -23,9 +23,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from agent.scenarios import PHRASES, format_journal, reset_sandbox, run_seed  # noqa: E402
+from config.settings import RECONNECT_TIMEOUT  # noqa: E402
 from robot.robot_api import SandboxError  # noqa: E402
 from robot.safety import SafetyError  # noqa: E402
-from scripts.essais import ClientEssai, dossier_essai, exclusivite, photos  # noqa: E402
+from scripts.essais import ClientEssai, dossier_essai, exclusivite, photos, verifier_demo  # noqa: E402
 
 CHOICES = ("S5", "S6", "S7", "S8", "S9")
 
@@ -45,6 +46,9 @@ class ClientScenario(ClientEssai):
 
     demo_obligatoire = False
 
+    def _before_retry(self) -> None:
+        verifier_demo(False)
+
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
@@ -63,9 +67,12 @@ def lancer(args: argparse.Namespace) -> int:
         print(f"\n=== {args.scenario}  seed {seed} ===\nconsigne : {args.consigne or PHRASES[args.scenario]}")
         try:
             if not args.sans_reset:
+                api.reconnect_timeout = 0.0  # ici, la coupure est voulue
                 reset_sandbox(api)
                 # Les erreurs 500 du redémarrage ne veulent pas dire « bras bloqué ».
                 api.cause_blocage = None
+                api._sim_time = None
+            api.reconnect_timeout = RECONNECT_TIMEOUT
             result, agent = run_seed(api, args.scenario, seed, phrase=args.consigne, replies=args.reponse)
         except (SandboxError, SafetyError, TimeoutError) as exc:
             print(f"seed interrompue : {exc}")
