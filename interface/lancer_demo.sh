@@ -14,7 +14,6 @@ RACINE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCRIPT="$RACINE/interface/lancer_demo.sh"
 PORT_PAGE=8765
 PORT_BACKEND=8791
-PORT_ANCIEN_RELAIS=8790 # ancien interface/depth_proxy.py
 PYTHON="$RACINE/.venv/bin/python"
 
 MODE=tout
@@ -87,7 +86,7 @@ couper_port() {
   kill -9 $pids 2>/dev/null || true
 }
 
-for port in "$PORT_PAGE" "$PORT_BACKEND" "$PORT_ANCIEN_RELAIS"; do
+for port in "$PORT_PAGE" "$PORT_BACKEND"; do
   couper_port "$port"
 done
 

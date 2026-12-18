@@ -2,7 +2,7 @@ import { findObject, findPlatform } from "./state.js";
 
 export const $ = (selector) => document.querySelector(selector);
 
-export const COLOR_FR = { red: "rouge", blue: "bleu", yellow: "jaune" };
+const COLOR_FR = { red: "rouge", blue: "bleu", yellow: "jaune" };
 const SIZE_FR = { small: "petit", large: "grand" };
 
 export const STEP_FR = {
@@ -14,13 +14,6 @@ export const STEP_FR = {
   retract: "repli",
   home: "retour au repos",
   move_joints: "mouvement des articulations",
-  approach_object: "approche",
-  open_gripper: "ouverture pince",
-  grasp_object: "saisie",
-  lift_object: "levée",
-  move_to_destination: "transfert",
-  lower_object: "descente",
-  release_object: "dépôt",
   verify_result: "contrôle",
   clear_view: "vue dégagée",
 };

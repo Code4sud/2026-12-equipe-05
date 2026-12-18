@@ -1,12 +1,28 @@
 import { $, escapeHtml } from "./utils.js";
 import { seedValide } from "./backend.js";
-import "./mock.js";
-
-const { MOCK } = window;
+// Scénarios du challenge (annexe A) : menu et consigne pré-remplie.
+const SCENARIOS = [
+  { id: "S1", label: "S1 — Pick & place simple", prompt: "Dépose le cube bleu sur le plateau bleu." },
+  { id: "S2", label: "S2 — Taille + destination", prompt: "Dépose le grand cube jaune sur le plateau de droite." },
+  { id: "S3", label: "S3 — Tri multi-objets", prompt: "Range tous les cubes sur les plateaux de même couleur." },
+  { id: "S4", label: "S4 — Règle de taille", prompt: "Mets les grands cubes sur le plateau rouge et les petits sur le bleu." },
+  { id: "S5", label: "S5 — Proximité", prompt: "Prends le cube bleu situé le plus près du cube jaune." },
+  { id: "S6", label: "S6 — Ordre et comptage", prompt: "Prends le troisième cube bleu à gauche du dernier jaune." },
+  {
+    id: "S7",
+    label: "S7 — Règle avec exception",
+    prompt: "Range les petits cubes par couleur, sauf le bleu le plus à droite qui va sur le plateau jaune.",
+  },
+  { id: "S8", label: "S8 — Objectif global", prompt: "Range la scène selon les règles annoncées, puis vérifie le résultat." },
+  {
+    id: "S9",
+    label: "S9 — Ambiguïté",
+    prompt: "Exécute le rangement ; si la consigne est ambiguë, demande une précision avant d'agir.",
+  },
+];
 
 const scenarioSelect = $("#scenario-select");
 const chatInput = $("#chat-text");
-const demoButton = $("#demo-btn");
 const seedInput = $("#scenario-seed");
 const chargerButton = $("#scenario-load");
 const rechargerButton = $("#scenario-reload");
@@ -32,7 +48,6 @@ export function robotOccupe() {
 function actualiserCommandes() {
   const occupe = robotOccupe();
   scenarioSelect.disabled = occupe || clarificationEnCours || questionBackend;
-  demoButton.disabled = scenarioSelect.disabled;
   seedInput.disabled = occupe || !scenarioSelect.value;
   chargerButton.disabled = !backendConfigure || occupe || clarificationEnCours
     || questionBackend || !scenarioSelect.value;
@@ -63,7 +78,7 @@ export function setClarificationEnCours(enCours) {
 }
 
 function findScenario(id) {
-  return MOCK.SCENARIOS.find((scenario) => scenario.id === id);
+  return SCENARIOS.find((scenario) => scenario.id === id);
 }
 
 export function setMission(id) {
@@ -77,22 +92,9 @@ export function initialiserScenario(id) {
   if (!scenarioChoisi) setMission(id);
 }
 
-// Démo factice : chaque étape de MOCK.DEMO est programmée avec setTimeout.
-let demoTimers = [];
-
-export function stopDemo() {
-  demoTimers.forEach(clearTimeout);
-  demoTimers = [];
-}
-
-function playDemo(steps) {
-  stopDemo();
-  demoTimers = steps.map(([delayMs, run]) => setTimeout(run, delayMs));
-}
-
-export function initDemo(ui, backend) {
-  ui.setJoints(MOCK.JOINTS, MOCK.HOME_Z);
-  const scenarioOptions = MOCK.SCENARIOS.map(
+export function initScenarios(ui, backend) {
+  ui.setJoints([]);
+  const scenarioOptions = SCENARIOS.map(
     (scenario) => `<option value="${scenario.id}">${escapeHtml(scenario.label)}</option>`
   );
   scenarioSelect.innerHTML = `<option value="">Mission libre</option>${scenarioOptions.join("")}`;
@@ -104,23 +106,10 @@ export function initDemo(ui, backend) {
   // Choisir un scénario pré-remplit la consigne correspondante.
   scenarioSelect.addEventListener("change", () => {
     scenarioChoisi = true;
-    if (demoTimers.length) {
-      stopDemo();
-      ui.reset();
-      ui.setSystem({ robot: "idle" });
-      ui.setJoints(MOCK.JOINTS, MOCK.HOME_Z);
-    }
     setMission(scenarioSelect.value);
     const scenario = findScenario(scenarioSelect.value);
     chatInput.value = scenario ? scenario.prompt : "";
     chatInput.focus();
-  });
-
-  demoButton.addEventListener("click", () => {
-    scenarioChoisi = true;
-    if (backend.base) backend.afficherDemo();
-    chatInput.value = "";
-    playDemo(MOCK.DEMO(ui, scenarioSelect.value, playDemo));
   });
 
   async function charger(id, seed) {
@@ -150,7 +139,6 @@ export function initDemo(ui, backend) {
   rechargerButton.addEventListener("click", async () => {
     if (!scenarioBackend) return;
     const { scenario, seed } = scenarioBackend;
-    stopDemo();
     if (await charger(scenario, seed)) {
       scenarioChoisi = true;
       setMission(scenario);
