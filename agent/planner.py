@@ -450,10 +450,12 @@ def _drop_point(tray: Platform, occupied: list[tuple[float, float]], spacing: fl
 def _pick_action(obj: SceneObject) -> PlanAction:
     x, y = _xy(obj)
     grasp_z = _grasp_z(obj)
-    if (settings.GRASP_MODE == "joints" and obj.type == "cube"
-            and obj.position.z is not None and grasp_z < obj.position.z <= settings.PLACED_TOP_Z_MAX):
+    top = obj.position.z
+    if settings.GRASP_MODE == "joints" and top is not None and grasp_z < top <= settings.PLACED_TOP_Z_MAX:
         # La pince inclinée recule vers la base entre sa pointe et le haut
         # du cube. Avancer la pointe pour centrer les doigts à cette hauteur.
+        # Une balle se serre à mi-hauteur : c'est là qu'il faut être centré.
+        height = top if obj.type == "cube" else max(grasp_z, (top + settings.TABLE_Z) / 2)
         try:
             path = vertical_path(x, y, APPROACH_Z, grasp_z, yaw_deg=obj.yaw_deg,
                                  jaw_offset=jaw_offset_for(_grasp_size(obj)))
@@ -461,7 +463,7 @@ def _pick_action(obj: SceneObject) -> PlanAction:
             raise ReachError(f"cube hors de portée ({obj.id}) : {exc}") from exc
         _, rotation = forward(path[-1], jaw_offset=jaw_offset_for(_grasp_size(obj)))
         direction = rotation[:, 2]
-        avance = (obj.position.z - grasp_z) / -direction[2]
+        avance = (height - grasp_z) / -direction[2]
         x += float(avance * direction[0])
         y += float(avance * direction[1])
     return PlanAction(
@@ -538,7 +540,9 @@ def _grasp_size(obj: SceneObject) -> str:
 
 
 def _grasp_z(obj: SceneObject) -> float:
-    return GRASP_Z_LARGE if _grasp_size(obj) == "large" else GRASP_Z_SMALL
+    # Balle : doigts sous la mi-hauteur. À GRASP_Z_LARGE, leur bout touche l'équateur
+    # et la chasse (constaté le 18 décembre, S9 seed 918 : partie à 20 cm).
+    return GRASP_Z_LARGE if _grasp_size(obj) == "large" and obj.type != "ball" else GRASP_Z_SMALL
 
 
 def _require_position(item: SceneObject | Platform) -> SceneObject | Platform:
