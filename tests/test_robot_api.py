@@ -128,6 +128,21 @@ def test_a_drift_before_closing_is_not_a_stop(monkeypatch, drift):
     assert result["gripper"] == 17.5
 
 
+def test_a_jaw_straightening_a_cube_is_given_time(monkeypatch):
+    # S5 seed 1, 18 décembre : butée à 25,7 pendant 6 s et plus, puis prise à 17,5.
+    monkeypatch.setattr(robot_api, "GRIPPER_DEPART_TIMEOUT", 0.0)
+
+    class Working(FakeSandbox):
+        def get_state(self):
+            state = super().get_state()
+            state["move"]["data"]["gripper_executing"] = bool(self.trajectory)
+            return state
+
+    api = Working(start=30.0, trajectory=[27.0] + [25.7] * 20 + [21.0] + [17.5] * 8)
+    monkeypatch.setattr(api, "ensure_ready", lambda: None)
+    assert api.move_gripper(0.0) == {"success": True, "gripper": 17.5, "blocked": True}
+
+
 def test_gripper_that_did_not_move_raises():
     api = FakeSandbox(start=17.0, trajectory=[17.0] * 200, http_status=500)
     with pytest.raises(MotionFailedError, match="17.0 degrés au lieu de 60.0"):

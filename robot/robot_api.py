@@ -357,7 +357,8 @@ class SandboxClient:
         Les indicateurs de mouvement de /state/robot passent à « occupé » avec
         retard et la pince met plusieurs secondes : on juge donc sur l'angle.
         Il se fige soit sur la cible, soit sur un objet tenu entre les mâchoires.
-        Sans vraie course vers la cible après GRIPPER_DEPART_TIMEOUT, on rend l'angle tel quel.
+        Sans vraie course vers la cible après GRIPPER_DEPART_TIMEOUT, et si la sandbox
+        ne signale plus la pince en mouvement, on rend l'angle tel quel.
         """
         began = time.monotonic()
         deadline = began + self.idle_timeout
@@ -365,7 +366,8 @@ class SandboxClient:
         steady = 0
         opening = target > start
         while True:
-            angle = self.gripper_angle()
+            state = self.get_state()
+            angle = float(state["joints"]["data"]["gripper"])
             if abs(angle - target) <= GRIPPER_TOLERANCE:
                 return angle
             # Ouverture assez large : inutile d'attendre la fin de course lente.
@@ -381,7 +383,10 @@ class SandboxClient:
                 steady = 0
             if moved and steady >= GRIPPER_STEADY_READS:
                 return angle
-            if not moved and time.monotonic() - began >= GRIPPER_DEPART_TIMEOUT:
+            # La mâchoire peut buter plusieurs secondes sur un cube de travers avant
+            # de le redresser : tant que la sandbox travaille, on attend.
+            working = state["move"]["data"].get("gripper_executing", False)
+            if not moved and not working and time.monotonic() - began >= GRIPPER_DEPART_TIMEOUT:
                 return angle
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"pince toujours en mouvement après {self.idle_timeout} s")
