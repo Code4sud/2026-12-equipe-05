@@ -57,7 +57,7 @@ from agent.messages_mission import Commentaire, conclusion, observation
 from agent.models import Instruction, MissionResult, Plan, Scene
 from agent.nlp_parser import InstructionParseError, decrire_instruction, detect_ambiguity, parse_french
 from agent.perception import AlwaysSuccessVerifier, ResultVerifier, SceneObserver
-from config.settings import GRIPPER_LIMIT, JOINT_LIMITS, SAFE_POSE, SCENARIO_IDS
+from config.settings import GRIPPER_LIMIT, JOINT_LIMITS, RECONNECT_TIMEOUT, SAFE_POSE, SCENARIO_IDS
 from robot.robot_api import SandboxClient, SandboxError
 from verification import GraspChecker, SceneVerifier
 from vision import calibration, vision
@@ -117,6 +117,10 @@ class _ClientMission(SandboxClient):
     def __init__(self, verifier_arret: Callable[[], None]):
         super().__init__()
         self._verifier_arret = verifier_arret
+        self.reconnect_timeout = RECONNECT_TIMEOUT
+
+    def _before_retry(self) -> None:
+        self._verifier_arret()
 
     def _request(self, method: str, path: str, **kwargs: Any):
         self._verifier_arret()

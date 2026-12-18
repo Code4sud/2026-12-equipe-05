@@ -313,3 +313,10 @@ def test_tolerance_joint_move_returns_once_within_settle_degrees():
     api.move_joints(shoulder_pan=94.0)
     # ensure_ready lit 90.0 ; 91.5 est encore loin ; 92.6 est à 1,5° près.
     assert api.reads == 3
+
+
+def test_a_big_object_that_stops_the_jaw_early_is_a_grasp(monkeypatch):
+    # S9 seed 918, 18 décembre : grosse balle, pince de 30 à 25,3, jugée en panne.
+    monkeypatch.setattr(robot_api, "GRIPPER_DEPART_TIMEOUT", 0.0)
+    api = FakeSandbox(start=30.0, trajectory=[25.3] * 20)
+    assert api.move_gripper(0.0)["blocked"] is True

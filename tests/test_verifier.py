@@ -20,13 +20,15 @@ from agent.models import (
     DestinationSelector,
     Instruction,
     ObjectSelector,
+    Plan,
     Rule,
     Scene,
 )
 from agent.perception import StaticSceneObserver
-from agent.planner import build_plan
-from config.settings import APPROACH_Z, GRASP_STEP_M, GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS, SAFE_POSE
+from agent.planner import build_plan, plan_move, to_controller_steps
+from config.settings import APPROACH_Z, GRASP_STEP_M, GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS, PLACE_Z, SAFE_POSE
 from robot.robot_api import MotionFailedError
+from robot.robot_controller import execute_pick
 from verification import (
     Check,
     GraspChecker,
@@ -742,3 +744,46 @@ def test_s9_la_trace_montre_la_question_et_aucun_mouvement():
     assert not {"move_robot", "control_gripper", "verify_result"} & set(names)
     assert api.motions == []
     assert verifier.calls == 0
+
+
+# --- 18 décembre, S9 seed 918 : bras rangé avec la balle encore en main ------------
+
+
+class RefusesFirstDrop(FakeApi):
+    """Refuse une fois la descente vers le plateau, objet tenu."""
+
+    refused = False
+
+    def move_pose(self, x, y, z, wait=True):
+        if z == PLACE_Z and not self.refused:
+            self.refused = True
+            raise MotionFailedError(status="planning_failed", error_message="FAILURE")
+        return super().move_pose(x=x, y=y, z=z, wait=wait)
+
+
+def test_un_depot_refuse_est_repris_sans_ranger_le_bras():
+    api = RefusesFirstDrop()
+    grasp = ScriptedGraspCheck([True])
+    agent = make_agent(StaticSceneObserver(S1_DONE, repeat=[S1_BEFORE, S1_DONE]), api=api, grasp_check=grasp)
+
+    result = process_instruction(S1_PHRASE, agent)
+
+    assert api.refused and result.status == "success" and result.attempts == 1
+    assert grasp.calls == 1, "l'objet n'a pas été ressaisi"
+    # Le bras ne part sur le côté qu'une fois l'objet lâché.
+    release = max(i for i, call in enumerate(api.calls) if call == ("move_gripper", {"gripper": GRIPPER_OPEN}))
+    assert "move_joints" not in [name for name, _ in api.calls[:release]]
+
+
+@pytest.mark.parametrize("top, size, opening", [(0.005, "small", 30.0), (0.016, "large", 45.0)])
+def test_une_grosse_balle_est_saisie_pince_grande_ouverte(top, size, opening):
+    before = Scene.model_validate({
+        "objects": [{"id": "ball_red_1", "type": "ball", "color": "red",
+                     "position": {"x": 0.1927, "y": -0.2005, "z": top}}],
+        "platforms": [{"id": "platform_red_1", "color": "red", "position": {"x": 0.3623, "y": -0.0929}}],
+    })
+    plan = Plan(actions=[plan_move(before.objects[0], before.platforms[0], before)])
+    assert to_controller_steps(plan, before)[0]["size"] == size
+    api = FakeApi()
+    execute_pick(api, 0.19, -0.2, size=size)
+    assert api.gripper_values[0] == opening

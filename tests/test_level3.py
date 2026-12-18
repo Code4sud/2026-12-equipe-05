@@ -11,6 +11,7 @@ from agent.nlp_parser import InstructionParseError, detect_ambiguity, parse_fren
 from agent.perception import StaticSceneObserver
 from agent.planner import build_plan, sort_assignments
 from agent.scenarios import PHRASES, format_journal, reset_sandbox, run_seed
+from config import settings
 from robot.robot_api import SandboxError
 from scripts import essais, run_level3
 from tests.test_scenarios import FakeRobot
@@ -371,3 +372,51 @@ def test_the_demo_page_may_be_off(monkeypatch):
     assert essais.verifier_demo(False) is None
     with pytest.raises(essais.requests.ConnectionError):
         essais.verifier_demo()
+
+
+# --- panne après un dépôt réussi ----------------------------------------------
+
+
+class CrashAfterRelease(FakeRobot):
+    """La sandbox répond 500 au premier repli qui suit un dépôt (18 décembre, S9 seed 6115)."""
+
+    def __init__(self, deposited=True):
+        super().__init__()
+        self.closed = self.released = self.crashed = False
+        self.deposited = deposited
+
+    def move_gripper(self, gripper):
+        if self.closed and gripper > settings.GRIPPER_GRASP:
+            self.released = True
+        self.closed = gripper <= settings.GRIPPER_GRASP
+        return super().move_gripper(gripper)
+
+    def move_pose(self, **target):
+        if self.released and not self.crashed:
+            self.crashed = True
+            raise SandboxError("GET /state/robot -> HTTP 500", status_code=500)
+        return super().move_pose(**target)
+
+    def observe(self):
+        moved = self.released and (self.deposited or self.grasps > 1)
+        return scene([
+            cube("cube_yellow_1", "yellow", x=0.3, y=0.0),
+            cube("cube_blue_1", "blue", on="red") if moved else cube("cube_blue_1", "blue", x=0.3, y=0.05),
+            cube("cube_blue_2", "blue", x=0.3, y=-0.12),
+        ])
+
+    @property
+    def grasps(self):
+        return sum(call == ("gripper", settings.GRIPPER_GRASP) for call in self.calls)
+
+
+@pytest.mark.parametrize("deposited, grasps", [(True, 1), (False, 2)])
+def test_a_crash_never_sends_the_arm_to_another_cube(deposited, grasps):
+    robot = CrashAfterRelease(deposited)
+    agent = Agent(api=robot, observer=robot, verifier=SceneVerifier())
+    result = agent.process_instruction(
+        "Mets le cube bleu le plus près du cube jaune sur le plateau rouge.")
+    assert robot.crashed
+    assert result.success, result.explanation
+    assert robot.grasps == grasps  # déjà posé : aucune autre prise ; sinon, le même cube
+    assert "(cube_blue_1), saisi en" in result.explanation

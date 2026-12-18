@@ -12,6 +12,7 @@ Règles tenues par ce module :
 
 from __future__ import annotations
 
+import math
 import time
 from typing import Any, Dict, Optional
 
@@ -60,6 +61,10 @@ class SandboxError(RuntimeError):
         super().__init__(message)
 
 
+class SandboxRestartedError(SandboxError):
+    """La simulation a redémarré pendant la mission : la scène n'est plus la même."""
+
+
 class NotReadyError(SandboxError):
     """Le robot n'est pas prêt (déconnecté ou en mouvement)."""
 
@@ -78,6 +83,12 @@ class MotionFailedError(SandboxError):
         super().__init__(f"{status}: {error_message}" if error_message else status)
 
 
+def _cut(exc: SandboxError) -> bool:
+    """Connexion refusée ou fermée. Un délai dépassé n'en est pas une : l'ordre court encore."""
+    cause = exc.__cause__
+    return isinstance(cause, requests.ConnectionError) and not isinstance(cause, requests.Timeout)
+
+
 def _check_joint_limits(targets: Dict[str, float]) -> None:
     """Refuse localement tout angle hors bornes (degrés, URDF)."""
     unknown = set(targets) - set(JOINT_LIMITS)
@@ -92,7 +103,14 @@ def _check_joint_limits(targets: Dict[str, float]) -> None:
 
 
 class SandboxClient:
-    """Client HTTP de la sandbox. Un seul client par session suffit."""
+    """Client HTTP de la sandbox. Un seul client par session suffit.
+
+    ``reconnect_timeout`` : durée pendant laquelle une coupure est attendue,
+    puis la requête refaite. 0 (défaut) : l'erreur remonte tout de suite.
+    """
+
+    reconnect_timeout = 0.0
+    _sim_time: Optional[float] = None
 
     def __init__(
         self,
@@ -113,6 +131,59 @@ class SandboxClient:
         return f"{self.base_url}{path}"
 
     def _request(self, method: str, path: str, **kwargs: Any) -> requests.Response:
+        """Requête HTTP. Une lecture, ou un ordre de mouvement, survit à une coupure.
+
+        Les ordres visent une position absolue : les renvoyer une fois le bras
+        immobile mène au même endroit.
+        """
+        move = method == "POST" and path.startswith("/move/") and path != "/move/stop"
+        for attempt in range(3):
+            try:
+                return self._send(method, path, **kwargs)
+            except SandboxError as exc:
+                retry = self.reconnect_timeout > 0 and attempt < 2 and (
+                    _cut(exc) and (move or method == "GET")
+                    or exc.status_code == 500 and method == "GET"
+                )
+                if not retry:
+                    raise
+                self._reconnect(exc, still=move)
+        raise AssertionError("inatteignable")
+
+    def _before_retry(self) -> None:
+        """Point de contrôle entre deux essais (arrêt d'urgence, démo prioritaire)."""
+
+    def _reconnect(self, cause: SandboxError, still: bool) -> None:
+        """Attend le retour de la sandbox, bras immobile si ``still``.
+
+        Horloge repartie en arrière : elle a redémarré, continuer serait aveugle.
+        """
+        deadline = time.monotonic() + self.reconnect_timeout
+        before, previous = self._sim_time, None
+        while True:
+            self._before_retry()
+            if time.monotonic() >= deadline:
+                raise cause
+            time.sleep(self.poll_interval)
+            try:
+                state = self._send("GET", "/state/robot").json()["so101f"]
+                now = float(state["joints"]["timestamp"])
+                joints = state["joints"]["data"]
+                moving = state["move"]["data"]["manipulator_executing"]
+            except (SandboxError, KeyError, TypeError, ValueError):
+                previous = None
+                continue
+            if before is not None and now < before:
+                raise SandboxRestartedError(
+                    "la sandbox a redémarré pendant la mission : recharger le scénario") from cause
+            if not still:
+                return
+            if not moving and previous is not None and all(
+                    abs(joints[name] - previous.get(name, math.inf)) <= GRIPPER_STEADY_DEG for name in joints):
+                return
+            previous = dict(joints)
+
+    def _send(self, method: str, path: str, **kwargs: Any) -> requests.Response:
         try:
             response = self.session.request(
                 method, self._url(path), timeout=self.http_timeout, **kwargs
@@ -130,7 +201,9 @@ class SandboxClient:
 
     def get_state(self) -> Dict[str, Any]:
         """État complet du SO-101F (status, joints, pose, move)."""
-        return self._request("GET", "/state/robot").json()["so101f"]
+        state = self._request("GET", "/state/robot").json()["so101f"]
+        self._sim_time = state.get("joints", {}).get("timestamp", self._sim_time)
+        return state
 
     def is_connected(self) -> bool:
         return bool(self.get_state()["status"]["connected"])
@@ -337,8 +410,11 @@ class SandboxClient:
                 except MotionFailedError:
                     pass  # l'angle fait foi (ex. « Action canceled » d'une commande précédente)
             return {**body, "gripper": angle}
-        if closing and angle <= start - GRIPPER_MIN_TRAVEL:
-            # Pince bloquée avant la cible : un objet est entre les mâchoires.
+        if closing and angle <= start - GRIPPER_TOLERANCE:
+            # Pince bloquée avant la cible : un objet est entre les mâchoires. Une
+            # course courte suffit (_wait_gripper a déjà attendu la fin de l'ordre) :
+            # gros objet, presque au contact avant la fermeture. La caméra de la
+            # pince confirme ensuite la prise.
             # Elle peut rester « en cours » tant qu'elle serre : attente courte.
             if WAIT_MODE == "idle":
                 try:

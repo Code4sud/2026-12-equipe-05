@@ -53,7 +53,7 @@ from agent.suivi_tri import SuiviTri
 from config import settings
 from config.settings import APPROACH_Z, GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS
 from robot.kinematics import jaw_offset_for, vertical_path
-from robot.robot_api import SandboxClient, SandboxError
+from robot.robot_api import SandboxClient, SandboxError, SandboxRestartedError
 from robot.robot_controller import GraspFailedError, clear_view, execute_plan
 from robot.safety import SafetyError, emergency_stop
 
@@ -443,11 +443,29 @@ class Agent:
                 self.last_error = str(exc)
                 raise GraspError(self.last_error) from exc
             if place:
-                trace += self._execute(place, [index])
+                trace += self._place_held(place, index)
         return trace
+
+    def _place_held(self, place: list[dict[str, Any]], index: int) -> list[dict[str, Any]]:
+        """Dépôt d'un objet tenu. Un échec avant l'ouverture de la pince est repris sur place.
+
+        Ranger le bras emporterait l'objet hors de la table, où la photo suivante
+        ne le reconnaît plus (constaté le 18 décembre).
+        """
+        start = len(self.journal)
+        try:
+            return self._execute(place, [index], park_on_error=False)
+        except AgentError as exc:
+            released = any(entry.name == "robot_step" and entry.arguments.get("step") == "open"
+                           for entry in self.journal[start:])
+            if released or isinstance(exc.__cause__, (SafetyError, SandboxRestartedError)):
+                self._clear_view()
+                raise
+        return self._execute(place, [index])
 
     def _execute(
         self, steps: list[dict[str, Any]], actions: list[int], *, action_terminee: bool = True,
+        park_on_error: bool = True,
     ) -> list[dict[str, Any]]:
         """Étapes du contrôleur. Un échec (MoveIt ``success: false``, timeout) coupe tout."""
         def suivre(index, trace):
@@ -463,7 +481,8 @@ class Agent:
             return execute_plan(self._api, steps, observer=suivre)
         except _CONTROLLER_ERRORS as exc:
             emergency_stop(self._api)
-            self._clear_view()
+            if park_on_error:
+                self._clear_view()
             self.last_error = str(exc)
             raise AgentError(f"échec du contrôleur : {exc}") from exc
 
@@ -598,16 +617,30 @@ class Agent:
         self.memory.remember(self.instruction)
         return self.instruction
 
-    def _attempt(self) -> MissionResult:
+    def _replan_pinned(self, suivi: SuiviTri, cible: Any) -> Plan:
+        """Nouveau plan pour l'objet choisi au départ, jamais pour un voisin semblable."""
+        plateau = suivi.plateau(cible)
+        if cible.vu is None or plateau is None:
+            absent = cible.depart.id if cible.vu is None else cible.plateau.id
+            raise PlanningError(f"{absent} n'est plus visible")
+        return Plan(actions=[plan_move(cible.vu, plateau, suivi.scene)])
+
+    def _verdict(self, depart: tuple[Scene, Plan] | None = None) -> MissionResult:
+        """Vérifie sur une nouvelle photo, par rapport à ``depart`` si la mission a été reprise."""
+        if depart is not None:
+            self.scene_before, self.executed_plan = depart
+        self.call_tool("verify_result")
+        assert self.result is not None
+        return self.result.model_copy(update={"attempts": self.attempts})
+
+    def _attempt(self, depart: tuple[Scene, Plan] | None = None) -> MissionResult:
         """Une tentative : plan validé sur la scène vue, exécution, vérification.
 
         La scène est celle de l'observation qui précède : la première consigne,
         puis une nouvelle observation avant chaque replan.
         """
         self.call_tool("move_robot")
-        self.call_tool("verify_result")
-        assert self.result is not None
-        return self.result.model_copy(update={"attempts": self.attempts})
+        return self._verdict(depart)
 
     def _reset_mission(self) -> None:
         self.result = None
@@ -690,10 +723,18 @@ class Agent:
         if instruction.action == "sort_objects":
             return self._run_sort(instruction)
 
+        # « Le plus près de… » désignerait un autre cube dès que le premier a bougé :
+        # après un échec, on poursuit avec l'objet choisi au départ (constaté le
+        # 18 décembre, panne de la sandbox juste après un dépôt réussi).
+        pinned = (instruction.action == "move_object" and instruction.object is not None
+                  and instruction.object.spatial is not None)
+        suivi: SuiviTri | None = None
+        depart: tuple[Scene, Plan] | None = None
+
         while True:
             self.attempts += 1
             try:
-                verdict = self._attempt()
+                verdict = self._attempt(depart)
                 if verdict.success:
                     self.result = verdict
                     return verdict
@@ -706,8 +747,22 @@ class Agent:
             if self.attempts >= self.max_attempts:
                 break
             try:
+                if pinned and depart is None and self.scene_before and self.executed_plan:
+                    depart = self.scene_before, self.executed_plan
+                    suivi = SuiviTri.pour_plan(depart[1], depart[0])
                 self.call_tool("observe_scene")
-                self.plan = replan(instruction, self.scene, self.attempts)
+                if suivi is not None and depart is not None:
+                    suivi.mettre_a_jour(self._require_scene())
+                    attente = suivi.en_attente()
+                    if not attente:  # déjà posé : seule la fin du geste avait échoué
+                        verdict = self._verdict(depart)
+                        if verdict.success:
+                            return verdict
+                        self.last_error = verdict.last_error or verdict.explanation
+                        break
+                    self.plan = self._replan_pinned(suivi, attente[0])
+                else:
+                    self.plan = replan(instruction, self.scene, self.attempts)
                 self.plan_id = _plan_key(self.plan)
                 self._plans[self.plan_id] = self.plan
             except ReachError as exc:

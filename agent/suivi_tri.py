@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from agent.models import Instruction, Platform, Scene, SceneObject
+from agent.models import Instruction, Plan, Platform, Scene, SceneObject
 from agent.planner import PlanningError, is_on, sort_assignments
 from config.settings import SAME_OBJECT_RADIUS
 from verification import match_platform
@@ -34,6 +34,17 @@ class SuiviTri:
         self._regles = instruction.model_copy(update={"exceptions": []})
         self.scene = scene
         self.cibles = [Cible(obj, destinations.get(obj.id), obj, obj) for obj in scene.objects]
+
+    @classmethod
+    def pour_plan(cls, plan: Plan, scene: Scene) -> SuiviTri:
+        """Suit les objets d'un plan déjà choisi (« le plus près de… ») : aucune règle à réappliquer."""
+        suivi = cls.__new__(cls)
+        plateaux = {tray.id: tray for tray in scene.platforms}
+        destinations = {a.object_id: plateaux.get(a.destination_id) for a in plan.actions}
+        suivi._regles = None
+        suivi.scene = scene
+        suivi.cibles = [Cible(obj, destinations.get(obj.id), obj, obj) for obj in scene.objects]
+        return suivi
 
     def mettre_a_jour(self, scene: Scene) -> None:
         """Retrouve chaque objet dans la nouvelle photo, les plus proches d'abord.
@@ -60,7 +71,8 @@ class SuiviTri:
             return
         # Objet caché jusque-là, par le bras par exemple : la règle générale s'applique.
         try:
-            destinations = {obj.id: tray for obj, tray in sort_assignments(self._regles, scene)}
+            destinations = {} if self._regles is None else {
+                obj.id: tray for obj, tray in sort_assignments(self._regles, scene)}
         except PlanningError:
             destinations = {}
         self.cibles += [

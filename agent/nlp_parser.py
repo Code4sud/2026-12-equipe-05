@@ -479,23 +479,31 @@ def _sort_with_exception(text: str) -> Instruction | None:
 
 def _closest(text: str) -> Instruction | None:
     match = re.search(
-        r"(?:le plus pres|le plus proche) du cube (bleu|rouge|jaune)",
+        r"(?:le plus pres|le plus proche) (?:du|de la) (?:(petit|petite|grand|grande) )?"
+        r"(cube|balle) (bleue?|rouge|jaune)",
         text,
     )
-    if not match or "cube" not in text:
+    target = re.search(r"(?:(petit|grand) )?cube (bleu|rouge|jaune)", text)
+    if not match or not target or target.start() > match.start():
         return None
-    target = re.search(r"cube (bleu|rouge|jaune)", text)
-    color = _color(target.group(1) if target else None)
-    return Instruction(
-        action="pick_object",
-        object=ObjectSelector(
-            color=color,
-            spatial=SpatialRelation(
-                relation="closest_to",
-                reference=ObjectSelector(color=_color(match.group(1))),
+    selector = ObjectSelector(
+        color=_color(target.group(2)),
+        size=_size(target.group(1)),
+        spatial=SpatialRelation(
+            relation="closest_to",
+            reference=ObjectSelector(
+                type="ball" if match.group(2) == "balle" else "cube",
+                color=_color(match.group(3)), size=_size(match.group(1)),
             ),
         ),
     )
+    tray = re.search(r"\bsur le plateau (bleu|rouge|jaune)", text[match.end():])
+    if tray:
+        return Instruction(action="move_object", object=selector,
+                           destination=DestinationSelector(color=_color(tray.group(1))))
+    if "plateau" in text[match.end():]:  # destination dite, mais pas comprise
+        return None
+    return Instruction(action="pick_object", object=selector)
 
 
 def _ordinal_left(text: str) -> Instruction | None:
@@ -543,7 +551,11 @@ def _pick_or_move(text: str) -> Instruction | None:
     kind = "ball" if "balle" in text else "cube"
     selector = ObjectSelector(type=kind, color=color, size=size)
 
-    if text.startswith("prends") or text.startswith("prend ") or " prend " in f" {text} ":
+    if re.search(r"\bplus (?:pres|proche)", text):  # relation non comprise : ne pas l'oublier
+        return None
+
+    then_place = re.search(r"\b(?:pose|depose|mets|place|range)\b.*\bplateau\b", text)
+    if re.search(r"\bprends?\b", text) and not then_place:
         return Instruction(action="pick_object", object=selector)
 
     if re.search(r"a (?:gauche|droite) du plateau", text):
