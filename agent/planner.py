@@ -64,6 +64,12 @@ PICK_ONLY_STEPS: tuple[PlanStep, ...] = (
 
 _CONTROLLER_STEPS_PER_ACTION = 2
 
+# Écarts d'au plus 2 cm autour du centre du plateau, du plus petit au plus grand (mètres).
+_DROP_NUDGES = sorted(
+    ((i / 400, j / 400) for i in range(-8, 9) for j in range(-8, 9) if math.hypot(i, j) <= 8),
+    key=lambda step: math.hypot(*step),
+)
+
 # Décalages des dépôts autour du centre d'un plateau, en multiples de DROP_SPACING.
 _DROP_SLOTS = ((0, 0), (0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1))
 
@@ -419,8 +425,15 @@ def _drop_point(tray: Platform, occupied: list[tuple[float, float]], spacing: fl
     Trop près d'un voisin, elle le pousse en lâchant, ou pousse le cube hors du
     plateau (constaté le 18 décembre, S9 seed 1). À défaut, l'emplacement libre
     le plus dégagé.
+
+    Un petit écart autour du centre est essayé avant les emplacements fixes :
+    ceux-ci sont à 1 cm du bord, où une balle a fini (S9 seed 918).
     """
     tx, ty = _xy(tray)
+    for dx, dy in _DROP_NUDGES:
+        slot = tx + dx, ty + dy
+        if all(math.dist(slot, other) >= spacing + DROP_CLEARANCE for other in occupied):
+            return slot
     free = []
     for dx, dy in _DROP_SLOTS:
         slot = tx + dx * spacing, ty + dy * spacing

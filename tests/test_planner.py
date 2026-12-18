@@ -602,3 +602,15 @@ def test_drop_leaves_room_for_the_gripper_to_open():
     x, y = _drop_point(tray, [(0.206, -0.155)], 0.04)
     assert math.dist((x, y), (0.206, -0.155)) >= 0.05
     assert (x, y) == pytest.approx((0.261, -0.158))
+
+
+def test_a_small_shift_is_preferred_to_the_edge_of_the_tray():
+    # S9 seed 918, 18 décembre : 4 cm de décalage, la grosse balle a fini sur le bord.
+    from agent.models import Platform
+    from agent.planner import _drop_point
+
+    tray = Platform.model_validate(
+        {"id": "platform_red_1", "color": "red", "position": {"x": 0.3623, "y": -0.0929}})
+    x, y = _drop_point(tray, [(0.3307, -0.0667)], 0.04)
+    assert math.dist((x, y), (0.3307, -0.0667)) >= 0.05  # la pince s'ouvre sans toucher le cube
+    assert math.dist((x, y), (0.3623, -0.0929)) <= 0.0125
