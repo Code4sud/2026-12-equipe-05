@@ -4,7 +4,7 @@ import pytest
 
 from agent.memory import ConversationMemory
 from agent.models import Instruction, Scene
-from agent.nlp_parser import InstructionParseError, detect_ambiguity, parse_instruction
+from agent.nlp_parser import InstructionParseError, detect_ambiguity, parse_french, parse_instruction
 
 SCENE_S1 = Scene.model_validate(
     {
@@ -296,3 +296,27 @@ def test_frozen_replies_cover_the_seven_phrases():
     for phrase, expected in zip(phrases, frozen):
         got = parse_instruction(phrase, model)
         assert got == Instruction.model_validate_json(expected)
+
+
+@pytest.mark.parametrize("phrase", [
+    "Prends le cube bleu le plus près de la balle jaune et pose-le sur le plateau rouge.",
+    "Mets le cube bleu le plus proche de la balle jaune sur le plateau rouge.",
+])
+def test_closest_to_a_ball_keeps_the_destination(phrase):
+    # 18 décembre : la balle et le plateau étaient oubliés sans rien dire.
+    parsed = parse_french(phrase)
+    assert parsed.action == "move_object"
+    assert (parsed.object.type, parsed.object.color) == ("cube", "blue")
+    assert parsed.object.spatial.relation == "closest_to"
+    assert (parsed.object.spatial.reference.type, parsed.object.spatial.reference.color) == ("ball", "yellow")
+    assert parsed.destination.color == "red"
+
+
+def test_take_then_put_down_is_a_move():
+    parsed = parse_french("Prends le petit cube bleu et dépose-le sur le plateau rouge.")
+    assert (parsed.action, parsed.object.size, parsed.destination.color) == ("move_object", "small", "red")
+
+
+def test_proximity_not_understood_is_refused():
+    with pytest.raises(InstructionParseError):
+        parse_french("Prends le cube bleu le plus près du plateau jaune.")
