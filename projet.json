@@ -5,7 +5,7 @@
   "ecoles": ["EPITECH", "Simplon"],
   "stack": ["Python", "JavaScript"],
   "demo": "https://code4sud.github.io/2026-12-equipe-05/",
-  "video": "",
+  "video": "video.mp4",
   "captures": [
     "captures/s6-observation.jpg",
     "captures/s9-saisie-cube-bleu.jpg",
