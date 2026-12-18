@@ -270,6 +270,7 @@ class Agent:
         # Plans construits sur la scène courante : une nouvelle photo les périme.
         self._plans: dict[str, Plan] = {}
         self._arm_in_view = False
+        self._unclear_replies = 0
 
     # --- journal -------------------------------------------------------------
 
@@ -630,6 +631,41 @@ class Agent:
         except ObservationError as exc:
             return self._failure(str(exc))
 
+        return self._run_mission(instruction)
+
+    def answer(self, reply: str) -> MissionResult:
+        """Réponse à ``ask_clarification`` (S9) : complète l'objectif, puis lance la mission.
+
+        Une réponse incomprise repose la question sans aucun mouvement. Après
+        ``max_attempts`` réponses incomprises, la mission s'arrête.
+        """
+        if not self.memory.waiting_for_clarification:
+            raise AgentError("aucune question n'attend de réponse")
+        question = self.memory.pending
+        assert question is not None
+        self._reset_mission()
+        self._log("user_answer", {"text": reply})
+        self.scene = None  # la table a pu changer pendant la question
+        try:
+            scene = self._require_scene()
+        except ObservationError as exc:
+            return self._failure(str(exc))
+        try:
+            instruction = self.memory.resolve(reply, scene)
+        except InstructionParseError:
+            instruction = question
+        if instruction.clarification_needed == question.clarification_needed:
+            self._unclear_replies += 1
+            if self._unclear_replies >= self.max_attempts:
+                return self._failure(f"réponse incomprise {self._unclear_replies} fois : mission abandonnée")
+        else:
+            self._unclear_replies = 0
+        self.instruction = instruction
+        self.memory.remember(instruction)
+        return self._run_mission(instruction)
+
+    def _run_mission(self, instruction: Instruction) -> MissionResult:
+        """Objectif compris : question, rangement, ou déplacement avec reprises."""
         if instruction.clarification_needed:
             self.call_tool("ask_clarification", {"question": instruction.clarification_needed})
             assert self.result is not None
@@ -682,7 +718,7 @@ class Agent:
         return self._failure(self.last_error or "mission non menée à son terme")
 
     def _run_sort(self, instruction: Instruction) -> MissionResult:
-        """Rangement (S3, S4, S7) : un objet à la fois, nouvelle observation entre deux.
+        """Rangement (S3, S4, S7, S8, S9) : un objet à la fois, nouvelle observation entre deux.
 
         Les destinations sont fixées sur la scène de départ (``SuiviTri``). À
         chaque tour, le plus dégagé des objets mal placés est déplacé. Un échec

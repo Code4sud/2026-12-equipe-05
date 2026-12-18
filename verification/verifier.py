@@ -218,10 +218,13 @@ def _placement(
             and (moved := _object(before, other.object_id)) is not None
             and _same_kind(moved, target)
         ] or [target.id]
+    # Un cube du plan parti de ce plateau vers un autre n'a plus à y être (exception de S7).
+    leaving = {a.object_id for a in plan.actions if a.destination_id != dest.id} if plan is not None else set()
     already = [
         obj
         for obj in before.objects
-        if obj.id not in group and obj.id != target.id and _same_kind(obj, target) and is_on(obj, dest)
+        if obj.id not in group and obj.id not in leaving and obj.id != target.id
+        and _same_kind(obj, target) and is_on(obj, dest)
     ]
     expected = len(already) + len(set(group) | {target.id})
 
@@ -306,6 +309,7 @@ def verify_mission(
     if instruction.clarification_needed:
         checks.append(Check(False, "une précision est attendue : aucune action à vérifier"))
     elif instruction.action == "pick_object":
+        checks.extend(_check_selection(instruction, before, plan))
         checks.extend(_check_pick(after, before, plan, gripper_rgb, view_clear))
     elif instruction.action == "move_object":
         checks.extend(_check_move(instruction, after, before, plan))
@@ -329,6 +333,49 @@ def verify_mission(
         MissionResult(status="failure", attempts=1, last_error=failed, explanation=explanation),
         facts,
     )
+
+
+def _check_selection(
+    instruction: Instruction, before: Optional[Scene], plan: Optional[Plan],
+) -> list[Check]:
+    """S5 et S6 : l'objet choisi est bien celui que désigne la relation, mesures à l'appui.
+
+    Les distances sont prises entre centres, en mètres dans ``base_link``.
+    """
+    selector = instruction.object
+    if before is None or plan is None or selector is None or selector.spatial is None:
+        return []
+    spatial = selector.spatial
+    facts: dict[str, Any] = {}
+    try:
+        [expected] = select_object(selector.model_copy(update={"quantity": "one"}), before)
+        reference = None
+        if spatial.reference is not None:
+            [reference] = select_object(spatial.reference.model_copy(update={"quantity": "one"}), before)
+    except PlanningError as exc:
+        return [Check(False, f"choix de l'objet invérifiable : {exc}")]
+    facts = {"expected": expected.id, "chosen": [action.object_id for action in plan.actions]}
+    if facts["chosen"] != [expected.id]:
+        return [Check(False, f"mauvais objet choisi : {expected.id} était attendu", facts)]
+
+    if spatial.relation == "closest_to" and reference is not None:
+        others = sorted(
+            _distance(obj, reference) for obj in before.objects
+            if obj.id not in (expected.id, reference.id) and obj.position is not None
+            and (obj.type, obj.color or None) == (expected.type, expected.color)
+            and (selector.size is None or obj.size == selector.size)
+        )
+        facts["distance_m"] = round(_distance(expected, reference), 3)
+        reason = f"{expected.id} est le plus près de {reference.id} : {facts['distance_m'] * 100:.1f} cm"
+        if others:
+            facts["next_distance_m"] = round(others[0], 3)
+            reason += f", le suivant est à {others[0] * 100:.1f} cm"
+    elif reference is not None:
+        side = "gauche" if spatial.relation == "left_of" else "droite"
+        reason = f"{expected.id} est au rang {spatial.rank or 1} à {side} de {reference.id}"
+    else:
+        reason = f"{expected.id} est bien l'objet désigné par sa position"
+    return [Check(True, reason, facts)]
 
 
 def _check_pick(
@@ -396,7 +443,8 @@ def _check_sort(
         # Les cubes déjà rangés doivent l'être encore : un cube tombé, caché ou
         # resté dans la pince n'est plus vu sur son plateau.
         checks += [_placement(obj, tray, before, after, plan) for obj, tray in assigned if obj.id not in planned]
-        return checks
+        outside = _outside_rules(before, after, {obj.id for obj, _ in assigned} | planned)
+        return checks + ([outside] if checks and outside else [])
 
     # Sans scène de départ : règles réappliquées à la scène finale.
     try:
@@ -414,6 +462,25 @@ def _check_sort(
         elif _raised(obj):
             checks.append(Check(False, f"{obj.id} n'est pas posé sur le plateau {_fr_color(tray.color)}", {"object": obj.id}))
     return checks or [Check(True, "chaque objet concerné est sur le plateau que lui donnent les règles")]
+
+
+def _outside_rules(before: Scene, after: Scene, concerned: set[str]) -> Optional[Check]:
+    """Objets qu'aucune règle ne vise, les balles de S9 par exemple : dits, jamais comptés en échec."""
+    left = [obj for obj in before.objects if obj.id not in concerned]
+    if not left:
+        return None
+    moved = [
+        obj.id for obj in left
+        if obj.position is not None and not any(
+            (other.type, other.color) == (obj.type, obj.color) and other.position is not None
+            and _distance(other, obj) <= START_TOLERANCE_M
+            for other in after.objects
+        )
+    ]
+    reason = f"hors des règles, non déplacé(s) par l'agent : {', '.join(_describe(obj) for obj in left)}"
+    if moved:
+        reason += f" (plus vu(s) à leur place : {', '.join(moved)})"
+    return Check(True, reason, {"outside_rules": [obj.id for obj in left], "shifted": moved})
 
 
 # --- Compte-rendu -------------------------------------------------------------

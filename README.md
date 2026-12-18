@@ -23,9 +23,9 @@ Un champ inconnu est refusé : un JSON du LLM qui invente des coordonnées écho
 
 `agent/nlp_parser.py` transforme une phrase en `Instruction`.
 
-- Sans modèle, `parse_instruction` comprend les consignes S1 à S7 en local.
+- Sans modèle, `parse_instruction` comprend les consignes S1 à S9 en local, et des règles libres (« les petits cubes rouges sur le plateau bleu, les grands sur le jaune »). Une phrase comprise à moitié est refusée.
 - Avec un objet qui a `complete(prompt) -> str`, la réponse doit être ce JSON. Un JSON invalide est redemandé une fois, puis rejeté.
-- `detect_ambiguity` compare l'objectif à la scène : objet absent, plateau absent, ou plusieurs cubes possibles. Dans ce dernier cas, rien ne doit bouger.
+- `detect_ambiguity` compare l'objectif à la scène : objet absent, plateau absent, plusieurs cubes possibles, ou deux règles qui se contredisent. Dans ce dernier cas, rien ne doit bouger.
 - `agent/memory.py` garde la question. « le grand » ou « sur le plateau bleu » complète l'objectif en attente.
 
 ## Planificateur
@@ -58,7 +58,7 @@ Lancement : `python scripts/run_level2.py S3 --seed 1`. Le serveur MCP n'utilise
 
 ### Grands cubes
 
-`GRASP_Z_LARGE` vaut -5 mm en mode `joints` : 20 mm sous le dessus du cube, 15 mm au-dessus de la table. Pris en biais, un grand cube présente jusqu'à 49 mm, plus que les 44 mm de la pince ouverte. La vision mesure donc l'orientation de sa face (`yaw_deg`) et le poignet s'aligne dessus. Les dépôts sont espacés de `DROP_SPACING_LARGE` (4 cm) dès qu'un grand cube est en jeu. Ces réglages sont calculés, **pas encore confirmés par une saisie dans Gazebo**.
+`GRASP_Z_LARGE` vaut -5 mm en mode `joints` : 20 mm sous le dessus du cube, 15 mm au-dessus de la table. Pris en biais, un grand cube présente jusqu'à 49 mm, plus que les 44 mm de la pince ouverte. La vision mesure donc l'orientation de sa face (`yaw_deg`) et le poignet s'aligne dessus. Les dépôts sont espacés de `DROP_SPACING_LARGE` (4 cm) dès qu'un grand cube est en jeu. Pour un grand cube, la pince s'ouvre à 45° (`GRIPPER_OPEN_LARGE`) : à 30°, il se coinçait. Confirmé dans Gazebo sur une seule seed (S2, seed 1).
 
 ## Agent de démo
 
@@ -123,6 +123,31 @@ Un fournisseur sans clé est ignoré.
 ### En attente des modules voisins
 
 `CameraSceneObserver` lit les caméras de la sandbox et appelle `observe()`. Le serveur MCP l'utilise : `observe_scene` renvoie donc la scène réelle, et `verify_result` passe par `SceneVerifier`. `SCENE_FILE` remplace les caméras pour un essai sans bras : le serveur garde alors `AlwaysSuccessVerifier`, car une vraie vérification sur une scène figée conclurait toujours à l'échec. `StaticSceneObserver` et `AlwaysSuccessVerifier` servent aux tests.
+
+## Scénarios S5 à S9 (#13, #14)
+
+```bash
+python scripts/run_level3.py S5 --seed 1 --seed 3
+python scripts/run_level3.py S8 --seed 1 --consigne "Les cubes rouges sur le plateau bleu, les bleus sur le jaune."
+python scripts/run_level3.py S9 --seed 1 --reponse "Les cubes sur le plateau de leur couleur."
+```
+
+Le script réinitialise la sandbox avant chaque seed : charger un scénario laisse les objets du précédent sur la table.
+
+**S5, critère de succès.** S5 n'a aucun plateau : le geste attendu est une saisie seule, sans dépôt. Observé dans Gazebo le 17 décembre (seeds 1 et 3) : le cube reste dans la pince après la levée. La mission réussit si les deux contrôles passent :
+
+1. l'objet choisi est le bleu dont le centre est le plus près du centre du jaune, en mètres dans `base_link`. Le compte-rendu donne sa distance et celle du suivant ;
+2. ce cube est tenu : la caméra pince voit un objet de sa couleur, ou il a quitté la table, bras sorti de l'image.
+
+**S6.** Même critère, avec le rang. « Dernier » est le plus à droite et « troisième à gauche » se compte depuis lui, selon `y` dans `base_link`. L'ordre de détection ne compte pas.
+
+**S7.** L'exception est résolue d'abord, sur la scène de départ, et son cube est retiré de la règle générale.
+
+**S8.** Les règles viennent de la consigne. Le verdict passe chaque objet en revue : sur le plateau de sa règle, ou « hors des règles ». Un cube mal posé est repris seul, au plus `MAX_ATTEMPTS` fois.
+
+**S9.** Sans règles, ou avec plusieurs objets possibles, l'agent pose une question et n'envoie aucun `/move/*`. `Agent.answer` reprend la mission avec la réponse. Le journal montre `ask_clarification`, `user_answer`, puis les mouvements. Après `MAX_ATTEMPTS` réponses incomprises, la mission s'arrête. Les balles restent en place, sauf si une règle les vise.
+
+S6 à S9 sont testés sur des scènes enregistrées et un bras simulé. Une exécution complète de S7, S8 et S9 dans Gazebo reste à faire.
 
 ## Vérification du résultat (#10)
 
