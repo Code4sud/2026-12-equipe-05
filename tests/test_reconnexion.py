@@ -1,5 +1,7 @@
 """Coupures de la sandbox pendant une mission (18 décembre) : reprendre, sauf si elle a redémarré."""
 
+import time
+
 import pytest
 import requests
 
@@ -87,3 +89,23 @@ def test_an_emergency_stop_ends_the_wait():
     with pytest.raises(RuntimeError, match="urgence"):
         api.move_joints(shoulder_pan=10.0)
     assert session.orders == 1
+
+
+def test_a_lasting_failure_is_waited_for_only_once():
+    api = client(CutSession(cuts=10**9), timeout=0.05)
+    with pytest.raises(SandboxError):
+        api.move_joints(shoulder_pan=10.0)
+    began = time.monotonic()
+    for _ in range(5):
+        with pytest.raises(SandboxError):
+            api.get_state()
+    assert time.monotonic() - began < 0.05
+
+
+def test_the_next_page_mission_waits_again():
+    from agent.ui_server import _ClientMission
+
+    api = _ClientMission(lambda: None)
+    api.reconnect_timeout, api._sim_time = 0.0, 99.0
+    api.rearmer()
+    assert api.reconnect_timeout > 0 and api._sim_time is None
