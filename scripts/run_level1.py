@@ -21,15 +21,15 @@ from robot.robot_api import SandboxError
 from robot.safety import SafetyError
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(choices: tuple[str, ...] = ("S1", "S2")) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scenario", choices=("S1", "S2"))
+    parser.add_argument("scenario", choices=choices)
     parser.add_argument("--seed", type=int, action="append", required=True)
     return parser.parse_args()
 
 
-def main() -> int:
-    args = parse_args()
+def main(choices: tuple[str, ...] = ("S1", "S2")) -> int:
+    args = parse_args(choices)
     from robot.robot_api import SandboxClient
 
     api = SandboxClient()

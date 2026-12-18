@@ -36,9 +36,31 @@ def chat_completions_url(base_url: str) -> str:
     base = base_url.rstrip("/")
     if base.endswith("/chat/completions"):
         return base
-    if base.endswith(_INFERENCE_PREFIX):
+    if base.endswith((_INFERENCE_PREFIX, "/v1", "/openai")):
         return f"{base}/chat/completions"
     return f"{base}{_INFERENCE_PREFIX}/chat/completions"
+
+
+def post_chat_completion(session, url: str, api_key: str, payload: dict[str, Any], timeout: float) -> dict:
+    """Transport commun des API compatibles OpenAI."""
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    try:
+        response = session.post(url, json=payload, headers=headers, timeout=timeout)
+    except requests.Timeout as exc:
+        raise OreusError("Délai de réponse dépassé.") from exc
+    except requests.RequestException as exc:
+        raise OreusError("Service injoignable.") from exc
+    if response.status_code >= 400:
+        raise OreusError(f"Le service a répondu HTTP {response.status_code}.")
+    try:
+        data = response.json()
+        if not isinstance(data["choices"][0]["message"], dict):
+            raise TypeError
+        return data
+    except (ValueError, KeyError, IndexError, TypeError) as exc:
+        raise OreusError("Réponse du service incompatible avec le format OpenAI.") from exc
 
 
 class OreusToolModel:
@@ -86,10 +108,12 @@ class OreusToolModel:
                 {"type": "function", "function": self._function(schema)}
                 for schema in (tools or TOOL_SCHEMAS)
             ],
-            "tool_choice": "auto",
+            "tool_choice": "none" if tools == [] else "auto",
         }
         message = self._post(payload)
 
+        content = message.get("content")
+        text = content.strip() if isinstance(content, str) else ""
         calls = message.get("tool_calls") or []
         if calls:
             call = calls[0]
@@ -97,8 +121,8 @@ class OreusToolModel:
             name = fn.get("name") or ""
             if not name:
                 raise OreusError("appel d'outil Oreus sans nom")
-            return ToolCall(name=name, arguments=_loads(fn.get("arguments")))
-        return str(message.get("content") or "").strip() or "Aucune décision."
+            return ToolCall(name=name, arguments=_loads(fn.get("arguments")), content=text)
+        return text
 
     # --- transport ----------------------------------------------------------
 
@@ -143,20 +167,10 @@ class OreusToolModel:
         }
 
     def _post(self, payload: dict[str, Any]) -> dict[str, Any]:
-        headers = {"Content-Type": "application/json"}
-        if self.api_key:
-            headers["Authorization"] = f"Bearer {self.api_key}"
-        url = chat_completions_url(self.base_url)
-        try:
-            response = self._session.post(url, json=payload, headers=headers, timeout=self.timeout)
-        except requests.RequestException as exc:
-            raise OreusError(f"service Oreus injoignable : {exc}") from exc
-        if response.status_code >= 400:
-            raise OreusError(f"Oreus a répondu HTTP {response.status_code} : {response.text[:300]}")
-        try:
-            return response.json()["choices"][0]["message"]
-        except (ValueError, KeyError, IndexError) as exc:
-            raise OreusError(f"réponse Oreus inattendue : {response.text[:300]}") from exc
+        data = post_chat_completion(
+            self._session, chat_completions_url(self.base_url), self.api_key, payload, self.timeout
+        )
+        return data["choices"][0]["message"]
 
 
 class OreusLanguageModel:

@@ -10,7 +10,7 @@ autre seed de scénario donne un autre plan.
 
 ``to_controller_steps`` traduit le plan dans le format de
 ``robot.robot_controller.execute_plan``. Le plan vise avec le bout des
-mâchoires ; le contrôleur reçoit le point piloté, en arrière de ce bout.
+mâchoires. En mode pose, le contrôleur reçoit le point piloté.
 """
 
 from __future__ import annotations
@@ -34,9 +34,12 @@ from agent.models import (
     SceneObject,
     Waypoint,
 )
+from config import settings
 from config.settings import (
     APPROACH_Z,
+    DROP_CLEARANCE,
     DROP_SPACING,
+    DROP_SPACING_LARGE,
     GRASP_Z_LARGE,
     GRASP_Z_SMALL,
     LEFT_IS_POSITIVE_Y,
@@ -45,8 +48,10 @@ from config.settings import (
     PLACE_Z,
     SAFE_POSE,
     TIP_OFFSET_M,
+    TOP_DOWN_MAX_RADIUS_M,
     TRAY_HALF_SIZE,
 )
+from robot.kinematics import forward, jaw_offset_for, vertical_path
 from robot.safety import SafetyError, check_workspace
 
 PICK_ONLY_STEPS: tuple[PlanStep, ...] = (
@@ -65,6 +70,10 @@ _DROP_SLOTS = ((0, 0), (0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1
 
 class PlanningError(ValueError):
     """Le plan ne peut pas être construit ou ne passe pas la validation."""
+
+
+class ReachError(PlanningError):
+    """La cible ou sa trajectoire sort de la portée de saisie ou de dépôt."""
 
 
 @dataclass(frozen=True)
@@ -160,24 +169,60 @@ def build_plan(instruction: Instruction, scene: Scene) -> Plan:
     return plan
 
 
+def plan_move(obj: SceneObject, tray: Platform, scene: Scene) -> PlanAction:
+    """Action pour un seul objet vers un plateau, validée et convertible pour le contrôleur.
+
+    Lève PlanningError ou SafetyError si l'objet est caché ou hors de portée :
+    l'appelant peut alors passer à l'objet suivant.
+    """
+    plan = _plan_from_moves([_Move(obj, tray)], scene, skip_placed=False)
+    validate_plan(plan, scene)
+    to_controller_steps(plan, scene)  # point piloté trop près de la base : SafetyError
+    return plan.actions[0]
+
+
+def clearance(obj: SceneObject, scene: Scene) -> float:
+    """Distance horizontale au plus proche autre objet (mètres), infinie s'il est seul."""
+    others = [other for other in scene.objects if other.id != obj.id and other.position is not None]
+    if obj.position is None or not others:
+        return math.inf
+    return min(_distance(obj, other) for other in others)
+
+
+def next_action(plan: Plan, scene: Scene) -> PlanAction:
+    """Action à exécuter en premier : l'objet le plus dégagé, pour limiter les collisions.
+
+    À dégagement égal, l'ordre du plan (exceptions d'abord) départage.
+    """
+    objects = {obj.id: obj for obj in scene.objects}
+    return max(plan.actions, key=lambda action: clearance(objects[action.object_id], scene))
+
+
 def validate_plan(plan: Plan, scene: Scene) -> Plan:
     """Refuse un plan qui vise un objet absent ou une cible hors volume."""
-    object_ids = {obj.id for obj in scene.objects}
+    objects = {obj.id: obj for obj in scene.objects}
     tray_ids = {tray.id for tray in scene.platforms}
     moved: set[str] = set()
 
     for action in plan.actions:
-        if action.object_id not in object_ids:
+        if action.object_id not in objects:
             raise PlanningError(f"objet absent de la scène : {action.object_id}")
         if action.object_id in moved:
             raise PlanningError(f"objet déplacé deux fois : {action.object_id}")
         moved.add(action.object_id)
         if action.destination_id is not None and action.destination_id not in tray_ids:
             raise PlanningError(f"plateau absent de la scène : {action.destination_id}")
+        grasp = _waypoint(action, "saisie")
+        _check_reach(
+            grasp.position, f"cube hors de portée ({action.object_id})",
+            yaw_deg=objects[action.object_id].yaw_deg, size=objects[action.object_id].size,
+        )
+        if action.destination_id is not None:
+            drop = _waypoint(action, "dépôt")
+            _check_reach(drop.position, f"dépôt hors de portée ({action.destination_id})")
         for waypoint in action.waypoints:
             p = waypoint.position
             try:
-                # Le volume borne le point piloté ; le bout des mâchoires va plus loin.
                 x, y = (p.x, p.y) if waypoint.label == "repli" else _driven_point(p.x, p.y)
                 check_workspace(x, y, p.z)
             except SafetyError as exc:
@@ -200,6 +245,27 @@ def replan(instruction: Instruction, scene: Scene, attempt: int) -> Plan:
     return build_plan(instruction, scene)
 
 
+def sort_assignments(instruction: Instruction, scene: Scene) -> list[tuple[SceneObject, Platform]]:
+    """Plateau que les règles d'un tri donnent à chaque objet concerné de ``scene``.
+
+    Les exceptions (« sauf le plus à droite ») se résolvent sur cette scène :
+    le vérificateur (#10) l'appelle sur la scène de départ, pas sur la scène
+    finale où les cubes ont bougé.
+    """
+    if instruction.action != "sort_objects":
+        raise PlanningError("sort_assignments ne s'applique qu'à un tri")
+    moves = _sort_moves(instruction.rules, instruction.exceptions, scene)
+    return [(move.obj, move.tray) for move in moves if move.tray is not None]
+
+
+def misplaced_objects(instruction: Instruction, scene: Scene) -> list[tuple[SceneObject, Platform]]:
+    """Objets d'un tri qui ne sont pas encore sur le plateau que les règles leur donnent.
+
+    Liste vide : la scène respecte les règles et les exceptions.
+    """
+    return [(obj, tray) for obj, tray in sort_assignments(instruction, scene) if not _is_on(obj, tray)]
+
+
 def to_controller_steps(plan: Plan, scene: Scene) -> list[dict[str, Any]]:
     """Étapes ``pick`` / ``place`` attendues par ``execute_plan`` du contrôleur."""
     objects = {obj.id: obj for obj in scene.objects}
@@ -207,15 +273,11 @@ def to_controller_steps(plan: Plan, scene: Scene) -> list[dict[str, Any]]:
     for action in plan.actions:
         grasp = _waypoint(action, "saisie")
         x, y = _driven_point(grasp.position.x, grasp.position.y)
-        steps.append(
-            {
-                "type": "pick",
-                "x": x,
-                "y": y,
-                "z": grasp.position.z,
-                "size": objects[action.object_id].size or "small",
-            }
-        )
+        obj = objects[action.object_id]
+        pick = {"type": "pick", "x": x, "y": y, "z": grasp.position.z, "size": obj.size or "small"}
+        if settings.GRASP_MODE == "joints" and obj.yaw_deg is not None:
+            pick["yaw_deg"] = obj.yaw_deg
+        steps.append(pick)
         if action.destination_id is not None:
             drop = _waypoint(action, "dépôt")
             x, y = _driven_point(drop.position.x, drop.position.y)
@@ -334,27 +396,61 @@ def _plan_from_moves(moves: list[_Move], scene: Scene, skip_placed: bool) -> Pla
             if obj.id not in moving and _is_on(obj, tray)
         ]
 
+    # Dès qu'un grand cube est sur le plateau, les dépôts y sont plus espacés.
+    with_large = {
+        tray.id for tray in scene.platforms
+        if any(obj.size == "large" and obj.id not in moving and _is_on(obj, tray) for obj in scene.objects)
+    }
+
     actions = []
     for move in todo:
-        drop = _drop_point(move.tray, occupied[move.tray.id])
+        large = move.obj.size == "large" or move.tray.id in with_large
+        drop = _drop_point(move.tray, occupied[move.tray.id], DROP_SPACING_LARGE if large else DROP_SPACING)
         occupied[move.tray.id].append(drop)
+        if large:
+            with_large.add(move.tray.id)
         actions.append(_move_action(move.obj, move.tray, drop))
     return Plan(actions=actions)
 
 
-def _drop_point(tray: Platform, occupied: list[tuple[float, float]]) -> tuple[float, float]:
-    """Premier emplacement libre du plateau, en partant du centre."""
+def _drop_point(tray: Platform, occupied: list[tuple[float, float]], spacing: float) -> tuple[float, float]:
+    """Premier emplacement où la pince a la place de s'ouvrir, en partant du centre.
+
+    Trop près d'un voisin, elle le pousse en lâchant, ou pousse le cube hors du
+    plateau (constaté le 18 décembre, S9 seed 1). À défaut, l'emplacement libre
+    le plus dégagé.
+    """
     tx, ty = _xy(tray)
+    free = []
     for dx, dy in _DROP_SLOTS:
-        x, y = tx + dx * DROP_SPACING, ty + dy * DROP_SPACING
-        if all(math.hypot(x - ox, y - oy) >= DROP_SPACING * 0.9 for ox, oy in occupied):
-            return x, y
+        slot = tx + dx * spacing, ty + dy * spacing
+        gap = min((math.dist(slot, other) for other in occupied), default=math.inf)
+        if gap >= spacing + DROP_CLEARANCE:
+            return slot
+        if gap >= spacing * 0.9:
+            free.append((gap, slot))
+    if free:
+        return max(free, key=lambda item: item[0])[1]
     raise PlanningError(f"{tray.id} est plein : plus d'emplacement libre")
 
 
 def _pick_action(obj: SceneObject) -> PlanAction:
     x, y = _xy(obj)
     grasp_z = _grasp_z(obj)
+    if (settings.GRASP_MODE == "joints" and obj.type == "cube"
+            and obj.position.z is not None and grasp_z < obj.position.z <= settings.PLACED_TOP_Z_MAX):
+        # La pince inclinée recule vers la base entre sa pointe et le haut
+        # du cube. Avancer la pointe pour centrer les doigts à cette hauteur.
+        try:
+            path = vertical_path(x, y, APPROACH_Z, grasp_z, yaw_deg=obj.yaw_deg,
+                                 jaw_offset=jaw_offset_for(obj.size))
+        except SafetyError as exc:
+            raise ReachError(f"cube hors de portée ({obj.id}) : {exc}") from exc
+        _, rotation = forward(path[-1], jaw_offset=jaw_offset_for(obj.size))
+        direction = rotation[:, 2]
+        avance = (obj.position.z - grasp_z) / -direction[2]
+        x += float(avance * direction[0])
+        y += float(avance * direction[1])
     return PlanAction(
         object_id=obj.id,
         steps=list(PICK_ONLY_STEPS),
@@ -390,12 +486,26 @@ def _waypoint(action: PlanAction, label: str) -> Waypoint:
     raise PlanningError(f"{action.object_id} : point de passage « {label} » manquant")
 
 
+def _check_reach(point: Point, label: str, *, yaw_deg: float | None = None, size: str | None = None) -> None:
+    radius = math.hypot(point.x, point.y)
+    if not radius <= TOP_DOWN_MAX_RADIUS_M:
+        raise ReachError(f"{label} : {radius * 100:.1f} cm, max {TOP_DOWN_MAX_RADIUS_M * 100:g} cm")
+    if settings.GRASP_MODE == "joints":
+        try:
+            vertical_path(point.x, point.y, APPROACH_Z, point.z, yaw_deg=yaw_deg,
+                          jaw_offset=jaw_offset_for(size))
+        except SafetyError as exc:
+            raise ReachError(f"{label} : {exc}") from exc
+
+
 def _driven_point(x: float, y: float) -> tuple[float, float]:
     """Point à envoyer au bras pour que le bout des mâchoires arrive en (x, y).
 
     Le bout est ``TIP_OFFSET_M`` plus loin de la base que le point piloté, dans
     la direction du bras : même modèle que ``vision.calibration.fit_calibration``.
     """
+    if settings.GRASP_MODE == "joints":
+        return x, y
     reach = math.hypot(x, y)
     if reach <= TIP_OFFSET_M:
         raise SafetyError(f"cible trop proche de la base : {reach * 100:.1f} cm")
@@ -439,6 +549,11 @@ def _distance(a: SceneObject, b: SceneObject) -> float:
     ax, ay = _xy(a)
     bx, by = _xy(b)
     return math.hypot(ax - bx, ay - by)
+
+
+def is_on(obj: SceneObject, tray: Platform) -> bool:
+    """Objet posé sur ce plateau (vision si elle l'a vu, sinon distance)."""
+    return _is_on(obj, tray)
 
 
 def _is_on(obj: SceneObject, tray: Platform) -> bool:

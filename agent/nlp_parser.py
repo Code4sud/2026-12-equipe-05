@@ -101,13 +101,21 @@ def parse_french(phrase: str) -> Instruction:
         )
 
     parsed = (
-        _sort_by_size(text)
+        _announced_rules(text)
+        or _sort_by_size(text)
         or _sort_by_color(text)
         or _sort_with_exception(text)
         or _closest(text)
         or _ordinal_left(text)
         or _pick_or_move(text)
     )
+    if parsed is None and (
+        "selon les regles annoncees" in text or text.startswith("execute le rangement")
+    ):
+        return Instruction(
+            action="sort_objects",
+            clarification_needed="Quelles règles dois-je appliquer pour ranger les objets ?",
+        )
     if parsed is None:
         raise InstructionParseError(f"consigne non reconnue : {phrase.strip()}")
     return parsed
@@ -143,6 +151,14 @@ def detect_ambiguity(instruction: Instruction, scene: Scene) -> Instruction:
             return instruction.model_copy(update={"clarification_needed": None})
         return instruction
 
+    for rule in instruction.exceptions:
+        # « sauf le bleu le plus à droite » sans bleu visible : ne pas deviner.
+        if not _matching_objects(scene, rule.object):
+            return _ask(instruction, _missing_object(rule.object))
+    conflict = _conflicting_rules(scene, instruction)
+    if conflict:
+        return _ask(instruction, conflict)
+
     for rule in (*instruction.rules, *instruction.exceptions):
         if rule.destination.same_color_as_object:
             missing = _color_without_platform(scene, rule.object)
@@ -154,6 +170,34 @@ def detect_ambiguity(instruction: Instruction, scene: Scene) -> Instruction:
         elif not _matching_platforms(scene, rule.destination, []):
             return _ask(instruction, _missing_platform(rule.destination))
     return instruction
+
+
+def _conflicting_rules(scene: Scene, instruction: Instruction) -> str | None:
+    """Question si deux règles envoient le même objet sur deux plateaux différents."""
+    if not scene.platforms:
+        return None
+    for obj in scene.objects:
+        if any(obj in _matching_objects(scene, rule.object) for rule in instruction.exceptions):
+            continue
+        choices: list[str] = []
+        for rule in instruction.rules:
+            if obj not in _matching_objects(scene, rule.object):
+                continue
+            destination = rule.destination
+            if destination.relative_position is not None:
+                choice = "de gauche" if destination.relative_position == "left" else "de droite"
+            else:
+                color = obj.color if destination.same_color_as_object else destination.color
+                choice = _COLOR_TO_FR.get(color or "", "de sa couleur")
+            if choice not in choices:
+                choices.append(choice)
+        if len(choices) > 1:
+            article = "la" if obj.type == "ball" else "le"
+            return (
+                f"Deux règles se contredisent pour {article} {_describe(obj)} : "
+                f"plateau {' ou '.join(choices)} ?"
+            )
+    return None
 
 
 def _ask(instruction: Instruction, question: str) -> Instruction:
@@ -302,6 +346,59 @@ def _size(word: str | None) -> str | None:
     return _SIZE_FR.get(word)
 
 
+_RULE = re.compile(
+    r"\b(?:(?:tous |toutes )?les |chaque )"
+    r"(?P<mots>(?:(?:petit|petite|grand|grande|cube|balle|objet|rouge|bleu|bleue|jaune)s? )+)"
+    r"(?:(?:va|vont|ira|iront|doit aller|doivent aller) )?sur (?:(?:le|les|un) )?(?:plateaux? )?"
+    r"(?:(?P<couleur>bleu|rouge|jaune)\b|de (?:la )?(?:meme|leur|sa) couleur\b|(?:de |a )?(?P<cote>gauche|droite)\b)"
+)
+# Un de ces mots hors d'une règle reconnue : la phrase dit plus que ce qui est compris.
+_LEFTOVER = re.compile(r"\b(?:petit|grand|rouge|bleu|jaune)e?s?\b|\bsauf\b|\bsur\b")
+
+
+def _announced_rules(text: str) -> Instruction | None:
+    """Règles annoncées dans la consigne (S8, réponse de S9), dans n'importe quelle combinaison.
+
+    « les cubes rouges sur le plateau bleu et les petits jaunes sur le rouge ».
+    Une phrase comprise à moitié est refusée : rien n'est rangé de travers.
+    """
+    matches = list(_RULE.finditer(text))
+    if not matches or _LEFTOVER.search(_RULE.sub(" ", text)):
+        return None
+    rules = []
+    kinds = ["cube"]
+    for match in matches:
+        words = {word.rstrip("s") for word in match["mots"].split()}
+        colors = {_color(word) for word in words if word in _COLOR_FR}
+        sizes = {_size(word) for word in words if word in _SIZE_FR}
+        if len(colors) > 1 or len(sizes) > 1:
+            return None
+        # « les grands cubes …, les petits … » : le type se reporte d'une règle à l'autre.
+        if "objet" in words:
+            kinds = ["cube", "ball"]
+        elif "balle" in words:
+            kinds = ["ball"]
+        elif "cube" in words:
+            kinds = ["cube"]
+        if match["couleur"]:
+            destination = DestinationSelector(color=_color(match["couleur"]))
+        elif match["cote"]:
+            destination = DestinationSelector(relative_position="left" if match["cote"] == "gauche" else "right")
+        else:
+            destination = DestinationSelector(same_color_as_object=True)
+        rules += [
+            Rule(
+                object=ObjectSelector(
+                    type=kind, quantity="all",
+                    color=next(iter(colors), None), size=next(iter(sizes), None),
+                ),
+                destination=destination,
+            )
+            for kind in kinds
+        ]
+    return Instruction(action="sort_objects", rules=rules)
+
+
 def _sort_by_color(text: str) -> Instruction | None:
     if "tous les cubes" in text and "meme couleur" in text:
         return Instruction(
@@ -314,11 +411,12 @@ def _sort_by_color(text: str) -> Instruction | None:
             ],
         )
     if "par couleur" in text and "sauf" not in text:
+        size = "small" if "petits cubes" in text else "large" if "grands cubes" in text else None
         return Instruction(
             action="sort_objects",
             rules=[
                 Rule(
-                    object=ObjectSelector(quantity="all"),
+                    object=ObjectSelector(size=size, quantity="all"),
                     destination=DestinationSelector(same_color_as_object=True),
                 )
             ],
@@ -472,3 +570,54 @@ def _pick_or_move(text: str) -> Instruction | None:
             clarification_needed="Où dois-je le déposer ?",
         )
     return Instruction(action="move_object", object=selector, destination=destination)
+
+
+def decrire_instruction(instruction: Instruction) -> str:
+    """Objectif lisible construit à partir des champs validés."""
+
+    def objet(selecteur: ObjectSelector) -> str:
+        balle = selecteur.type == "ball"
+        pluriel = selecteur.quantity == "all"
+        mots = ["les" if pluriel else ("la" if balle else "le")]
+        if selecteur.size:
+            mots.append(_size_word(selecteur.size, balle) + ("s" if pluriel else ""))
+        mots.append(("balle" if balle else "cube") + ("s" if pluriel else ""))
+        if selecteur.color:
+            couleur = _COLOR_TO_FR[selecteur.color]
+            mots.append(couleur + ("e" if balle and couleur == "bleu" else "") + ("s" if pluriel else ""))
+        if relation := selecteur.spatial:
+            libelle = {
+                "closest_to": "le plus près de", "left_of": "à gauche de", "right_of": "à droite de",
+                "leftmost": "le plus à gauche", "rightmost": "le plus à droite",
+                "first": "en premier", "last": "en dernier",
+            }[relation.relation]
+            if relation.rank:
+                libelle = f"(rang {relation.rank}) {libelle}"
+            mots.append(libelle)
+            if relation.reference:
+                mots.append(objet(relation.reference))
+        return " ".join(mots).replace("de le ", "du ").replace("de les ", "des ")
+
+    def plateau(destination: DestinationSelector) -> str:
+        if destination.color:
+            return f"sur le plateau {_COLOR_TO_FR[destination.color]}"
+        if destination.same_color_as_object:
+            return "sur le plateau de même couleur"
+        cote = "gauche" if destination.relative_position == "left" else "droite"
+        return f"sur le plateau de {cote}"
+
+    if instruction.action == "sort_objects" and instruction.rules:
+        regles = [f"{objet(regle.object)} {plateau(regle.destination)}" for regle in instruction.rules]
+        exceptions = [f"{objet(regle.object)} {plateau(regle.destination)}" for regle in instruction.exceptions]
+        resume = "Ranger " + ", puis ".join(regles)
+        if exceptions:
+            resume += ", sauf " + ", ".join(exceptions)
+        return resume + "."
+    if instruction.object is None:
+        return ""
+    cible = objet(instruction.object)
+    if instruction.action == "pick_object":
+        return f"Saisir {cible}."
+    if instruction.destination:
+        return f"Déposer {cible} {plateau(instruction.destination)}."
+    return f"Déplacer {cible}."

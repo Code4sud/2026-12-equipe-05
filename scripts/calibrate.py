@@ -122,12 +122,15 @@ def fit(points_path: Path, write: bool) -> int:
     points = [CalibrationPoint(*p["tip_pixel"], *p["pose"]) for p in rows]
     intrinsics = load_calibration().intrinsics
     camera_z = data["table_depth_m"] + data["table_z_m"]
+    # Avec la cinématique directe, le point connu est déjà le doigt fixe.
+    doigt = data.get("frame") == "sandbox"
+    offsets = (0., 0.) if doigt else (0., .15)
     try:
-        result = fit_calibration(points, intrinsics, camera_z)
+        result = fit_calibration(points, intrinsics, camera_z, tip_offset_range_m=offsets)
     except ValueError as exc:
         print(f"calibration refusée : {exc}")
         return 1
-    held_out = [e for e in held_out_errors(points, intrinsics, camera_z) if e is not None]
+    held_out = [e for e in held_out_errors(points, intrinsics, camera_z, offsets) if e is not None]
     t = result.calibration.translation
     print(f"yaw caméra       : {result.yaw_deg:.2f} degrés")
     print(f"position caméra  : x={t[0]:.4f} y={t[1]:.4f} z={t[2]:.4f} m")
@@ -138,15 +141,18 @@ def fit(points_path: Path, write: bool) -> int:
     if held_out:
         print(f"erreur max       : {max(held_out) * 100:.2f} cm (chaque point tenu à l'écart)")
     u, v, _ = robot_to_pixel(0.0, 0.0, 0.0, result.calibration)
-    print(f"base_link vu en  : ({u:.0f}, {v:.0f}) px (doit tomber sur l'axe du moteur de base)")
+    print(f"base_link vu en  : ({u:.0f}, {v:.0f}) px")
 
     if write:
         config = json.loads(DEFAULT_PATH.read_text(encoding="utf-8"))
-        config["extrinsics"]["yaw_deg"] = result.yaw_deg
-        config["extrinsics"]["camera_position_m"] = [round(float(c), 4) for c in t]
-        config["tip_offset_m"] = result.tip_offset_m
-        config["residual_max_m"] = round(result.max_error_m, 4)
-        config["held_out_max_m"] = round(max(held_out), 4) if held_out else None
+        cle = "extrinsics" if doigt else "pose_extrinsics"
+        config.setdefault(cle, {})["yaw_deg"] = result.yaw_deg
+        config[cle]["camera_position_m"] = [round(float(c), 4) for c in t]
+        if not doigt:
+            config["tip_offset_m"] = result.tip_offset_m
+        erreurs = config if doigt else config[cle]
+        erreurs["residual_max_m"] = round(result.max_error_m, 4)
+        erreurs["held_out_max_m"] = round(max(held_out), 4) if held_out else None
         DEFAULT_PATH.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         print(f"\nécrit : {DEFAULT_PATH}")
     return 0

@@ -24,13 +24,14 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Any, Protocol
+from typing import Any, Callable, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from agent.memory import ConversationMemory
-from agent.models import Instruction, MissionResult, Plan, Scene
+from agent.models import Instruction, MissionResult, Plan, PlanAction, Scene
 from agent.nlp_parser import (
     InstructionParseError,
     LanguageModel,
@@ -40,14 +41,20 @@ from agent.nlp_parser import (
 from agent.perception import ResultVerifier, SceneObserver
 from agent.planner import (
     PlanningError,
+    ReachError,
     build_plan,
+    next_action,
+    plan_move,
     replan,
     to_controller_steps,
     validate_plan,
 )
-from config.settings import GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS
+from agent.suivi_tri import SuiviTri
+from config import settings
+from config.settings import APPROACH_Z, GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS
+from robot.kinematics import jaw_offset_for, vertical_path
 from robot.robot_api import SandboxClient, SandboxError
-from robot.robot_controller import clear_view, execute_plan
+from robot.robot_controller import GraspFailedError, clear_view, execute_plan
 from robot.safety import SafetyError, emergency_stop
 
 # Outils exposés au modèle, et rien d'autre.
@@ -95,7 +102,9 @@ _SYSTEM_PROMPT = """Tu pilotes un bras robotisé par outils interposés.
 Tu observes, tu choisis, tu commandes via move_robot et control_gripper, tu vérifies.
 Tu n'envoies jamais de coordonnées, d'angles, d'URL ou de requête HTTP : un plan
 validé côté serveur fait le déplacement. Si la cible est ambiguë, appelle
-ask_clarification et n'agis pas."""
+ask_clarification et n'agis pas. Avant chaque appel d'outil, écris en une phrase
+courte ce que tu fais et pourquoi : l'utilisateur la lit dans la conversation.
+Après vérification, résume le résultat à l'utilisateur."""
 
 
 class AgentError(RuntimeError):
@@ -104,6 +113,14 @@ class AgentError(RuntimeError):
 
 class ToolRefused(AgentError):
     """Appel d'outil refusé : outil inconnu, argument interdit ou plan invalide."""
+
+
+class ReachRefused(ToolRefused):
+    """Le planificateur a refusé la portée de la saisie ou du dépôt."""
+
+
+class GraspError(AgentError):
+    """La saisie a échoué de nouveau après la reprise locale."""
 
 
 class ObservationError(AgentError):
@@ -117,6 +134,7 @@ class ToolCall(BaseModel):
 
     name: str = Field(min_length=1)
     arguments: dict[str, Any] = Field(default_factory=dict)
+    content: str = ""
 
 
 class ToolLog(BaseModel):
@@ -218,8 +236,14 @@ class Agent:
         memory: ConversationMemory | None = None,
         parser: LanguageModel | None = None,
         max_attempts: int = MAX_ATTEMPTS,
+        grasp_check: Callable[[Any, Scene], Any] | None = None,
     ):
+        """``grasp_check(action, scene_avant)`` contrôle la prise entre la saisie
+        et le dépôt (``verification.GraspChecker``). Il renvoie un objet à
+        attributs ``ok`` et ``reason``. ``None`` : saisie et dépôt s'enchaînent.
+        """
         self._api = api
+        self._grasp_check = grasp_check
         self._observer = observer
         self._verifier = verifier
         self.memory = memory or ConversationMemory()
@@ -227,16 +251,26 @@ class Agent:
         self.max_attempts = max_attempts
 
         self.journal: list[ToolLog] = []
+        self.messages: list[dict[str, Any]] = []
         self.scene: Scene | None = None
         self.instruction: Instruction | None = None
         self.plan: Plan | None = None
         self.plan_id: str | None = None
+        # Scène et plan de la dernière exécution : le vérificateur en a besoin
+        # pour savoir quel objet devait aller où (les ids changent d'une vue à l'autre).
+        self.scene_before: Scene | None = None
+        self.executed_plan: Plan | None = None
         self.result: MissionResult | None = None
         self.attempts = 0
         self.last_error: str | None = None
+        # Déplacements d'un rangement, dans l'ordre : le compte-rendu de la mission.
+        self.moves: list[dict[str, Any]] = []
+        # Rangement en cours : (rang du cube déplacé, nombre de cubes à ranger).
+        self.progress: tuple[int, int] | None = None
         # Plans construits sur la scène courante : une nouvelle photo les périme.
         self._plans: dict[str, Plan] = {}
         self._arm_in_view = False
+        self._unclear_replies = 0
 
     # --- journal -------------------------------------------------------------
 
@@ -310,14 +344,31 @@ class Agent:
             raise ObservationError(f"observation impossible : {exc}") from exc
         return _scene_summary(self.scene)
 
+    @contextmanager
+    def _suivre_etape(self, trace, *, action=None, phase=None, derniere=False):
+        arguments = {
+            "step": trace["action"], "target": trace["detail"],
+            "action": action, "phase": phase, "last": derniere,
+        }
+        debut = self._log("robot_step", arguments)
+        resultat = {**arguments, "start": debut.index}
+        try:
+            yield
+        except Exception as exc:
+            self._log("robot_step", resultat, error=str(exc) or type(exc).__name__)
+            raise
+        else:
+            self._log("robot_step", resultat, result=trace)
+
     def _clear_view(self) -> None:
         """Sort le bras de l'image. Un échec est journalisé, puis retenté avant la photo suivante.
 
-        Appelé après un mouvement, jamais avant la première photo : une consigne
-        ambiguë ne doit provoquer aucun mouvement.
+        Appelé après un mouvement, ou quand la consigne est claire mais la vue
+        gênée. Jamais avant la première photo : une consigne ambiguë ne doit
+        provoquer aucun mouvement.
         """
         try:
-            clear_view(self._api)
+            clear_view(self._api, observer=self._suivre_etape)
         except _CONTROLLER_ERRORS as exc:
             self._log("clear_view", {}, error=f"échec du contrôleur, vue non dégagée : {exc}")
         else:
@@ -327,28 +378,125 @@ class Agent:
         """Résumé des objets et plateaux. Le modèle ne reçoit pas d'image."""
         return _scene_summary(self._require_scene())
 
+    def _publier_plan_execute(self, plan: Plan) -> None:
+        """Point de publication avant la première commande du plan."""
+
     def _move_robot(self, plan_id: str | None = None) -> dict[str, Any]:
         """Exécute le plan du planificateur. Le modèle ne fournit pas de trajectoire."""
         scene = self._require_scene()
         try:
             resolved = self._resolve_plan(plan_id)
             steps = to_controller_steps(resolved, scene)
+        except ReachError as exc:
+            raise ReachRefused(str(exc)) from exc
         except PlanningError as exc:
             # Un plan refusé n'a encore rien envoyé : rien à arrêter.
             raise AgentError(f"plan refusé : {exc}") from exc
+        self.scene_before = scene
+        self.executed_plan = resolved
+        self._publier_plan_execute(resolved)
         # Dès le premier ordre, la photo ne décrit plus la scène.
         self.scene = None
         self._arm_in_view = True
+        grasps: list[dict[str, Any]] = []
+        if self._grasp_check is None:
+            actions = [
+                index for index, action in enumerate(resolved.actions)
+                for _ in range(1 if action.destination_id is None else 2)
+            ]
+            trace = self._execute(steps, actions)
+        else:
+            trace = self._execute_checked(resolved, scene, grasps)
+        if steps[-1]["type"] == "place":  # après une saisie seule, l'objet reste dans la pince
+            self._clear_view()
+        result: dict[str, Any] = {"executed": len(trace), "steps": [entry["action"] for entry in trace]}
+        if self._grasp_check is not None:
+            result["grasp_checks"] = grasps
+        return result
+
+    def _execute_checked(self, plan: Plan, scene: Scene, grasps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Action par action : saisie, contrôle de la prise, puis dépôt."""
+        trace: list[dict[str, Any]] = []
+        for index, action in enumerate(plan.actions):
+            pick, *place = to_controller_steps(Plan(actions=[action]), scene)
+
+            def check_before_lift(closure):
+                etape = {"action": "verify_result", "detail": action.object_id}
+                try:
+                    with self._suivre_etape(etape, action=index, phase="pick"):
+                        before_lift = getattr(self._grasp_check, "before_lift", None)
+                        check = (before_lift(action, scene, closure) if before_lift is not None
+                                 else self._grasp_check(action, scene))
+                        grasps.append({"object": action.object_id, "ok": bool(check.ok), "reason": check.reason})
+                        if not check.ok:
+                            raise GraspFailedError(f"prise ratée sur {action.object_id} : {check.reason}")
+                except GraspFailedError as exc:
+                    return str(exc)
+                return None
+
+            try:
+                trace += self._execute(
+                    [{**pick, "grasp_check": check_before_lift}], [index], action_terminee=not place,
+                )
+            except GraspFailedError as exc:
+                self._release_and_retract(None)
+                self.last_error = str(exc)
+                raise GraspError(self.last_error) from exc
+            if place:
+                trace += self._execute(place, [index])
+        return trace
+
+    def _execute(
+        self, steps: list[dict[str, Any]], actions: list[int], *, action_terminee: bool = True,
+    ) -> list[dict[str, Any]]:
+        """Étapes du contrôleur. Un échec (MoveIt ``success: false``, timeout) coupe tout."""
+        def suivre(index, trace):
+            action = actions[index]
+            phase = steps[index]["type"]
+            derniere = trace["action"] == "retract" or (
+                trace["action"] == "lift" and phase == "pick" and action_terminee
+                and (index + 1 == len(actions) or actions[index + 1] != action)
+            )
+            return self._suivre_etape(trace, action=action, phase=phase, derniere=derniere)
+
         try:
-            trace = execute_plan(self._api, steps)
+            return execute_plan(self._api, steps, observer=suivre)
         except _CONTROLLER_ERRORS as exc:
             emergency_stop(self._api)
             self._clear_view()
             self.last_error = str(exc)
             raise AgentError(f"échec du contrôleur : {exc}") from exc
-        if steps[-1]["type"] == "place":  # après une saisie seule, l'objet reste en place
+
+    def _release_and_retract(self, pick: dict[str, Any] | None, may_hold: bool = True) -> None:
+        """Après une prise ratée : pince ouverte, puis bras sorti de l'image.
+
+        Si la pince peut tenir un objet (mauvais cube, ou bon cube mal vu), elle
+        redescend d'abord à la hauteur de saisie : rien ne tombe de haut.
+        """
+        # Une saisie déjà rouverte et remontée peut passer directement au repli.
+        if pick is None:
             self._clear_view()
-        return {"executed": len(steps), "steps": [entry["action"] for entry in trace]}
+            return
+        try:
+            release: list[dict[str, Any]] = []
+            if may_hold:
+                if settings.GRASP_MODE == "joints":
+                    path = vertical_path(pick["x"], pick["y"], APPROACH_Z, pick["z"],
+                                         yaw_deg=pick.get("yaw_deg"),
+                                         jaw_offset=jaw_offset_for(pick.get("size")))
+                    release = [{"type": "move_joints", "joints": joints} for joints in path]
+                else:
+                    release = [
+                        {"type": "approach", "x": pick["x"], "y": pick["y"]},
+                        {"type": "lower", "x": pick["x"], "y": pick["y"], "z": pick["z"]},
+                    ]
+            release.append({"type": "open"})
+            execute_plan(self._api, release, observer=lambda _, trace: self._suivre_etape(trace))
+        except _CONTROLLER_ERRORS as exc:
+            emergency_stop(self._api)
+            self._clear_view()
+            raise AgentError(f"échec du contrôleur pendant le repli : {exc}") from exc
+        self._clear_view()
 
     def _control_gripper(self, state: str) -> dict[str, Any]:
         """Ouvre ou ferme la pince. Un état, jamais un angle."""
@@ -357,6 +505,14 @@ class Agent:
                 f"état de pince refusé : {state!r}. Seuls {list(GRIPPER_STATES)} sont "
                 "acceptés, aucun angle ni degré."
             )
+        if self.instruction is not None and self.executed_plan is None:
+            # La pince peut être le premier mouvement demandé par le modèle.
+            try:
+                self._resolve_plan(None)
+            except ReachError as exc:
+                raise ReachRefused(str(exc)) from exc
+            except PlanningError as exc:
+                raise ToolRefused(f"plan refusé : {exc}") from exc
         try:
             self._api.move_gripper(gripper=GRIPPER_OPEN if state == "open" else GRIPPER_GRASP)
         except _CONTROLLER_ERRORS as exc:
@@ -369,8 +525,11 @@ class Agent:
         """Nouvelle observation, puis verdict du vérificateur injecté (#10)."""
         if self.instruction is None:
             raise AgentError("aucune consigne à vérifier")
+        before, plan = self.scene_before, self.executed_plan
         self.call_tool("observe_scene")
-        self.result = self._verifier.verify(self.instruction, self._require_scene())
+        self.result = self._verifier.verify(
+            self.instruction, self._require_scene(), before=before, plan=plan
+        )
         return self.result.model_dump()
 
     def _ask_clarification(self, question: str) -> dict[str, Any]:
@@ -445,32 +604,91 @@ class Agent:
         La scène est celle de l'observation qui précède : la première consigne,
         puis une nouvelle observation avant chaque replan.
         """
-        self.plan = None
-        self.plan_id = None
         self.call_tool("move_robot")
         self.call_tool("verify_result")
         assert self.result is not None
         return self.result.model_copy(update={"attempts": self.attempts})
 
+    def _reset_mission(self) -> None:
+        self.result = None
+        self.last_error = None
+        self.attempts = 0
+        self.scene_before = None
+        self.executed_plan = None
+        self.moves = []
+        self.progress = None
+
     def process_instruction(self, phrase: str) -> MissionResult:
-        """Mission complète, sans modèle : consigne, observation, plan, exécution, vérification.
+        """Mission complète : compréhension, plan, exécution et vérification déterministes.
 
         Ambiguïté : ``ask_clarification`` et aucun mouvement. Échec : replan sur
         une nouvelle observation, ``max_attempts`` tentatives au maximum, puis un
         échec explicite.
         """
-        self.result = None
-        self.last_error = None
-        self.attempts = 0
+        self._reset_mission()
         try:
             instruction = self._read_consigne(phrase)
         except ObservationError as exc:
             return self._failure(str(exc))
 
+        return self._run_mission(instruction)
+
+    def answer(self, reply: str) -> MissionResult:
+        """Réponse à ``ask_clarification`` (S9) : complète l'objectif, puis lance la mission.
+
+        Une réponse incomprise repose la question sans aucun mouvement. Après
+        ``max_attempts`` réponses incomprises, la mission s'arrête.
+        """
+        if not self.memory.waiting_for_clarification:
+            raise AgentError("aucune question n'attend de réponse")
+        question = self.memory.pending
+        assert question is not None
+        self._reset_mission()
+        self._log("user_answer", {"text": reply})
+        self.scene = None  # la table a pu changer pendant la question
+        try:
+            scene = self._require_scene()
+        except ObservationError as exc:
+            return self._failure(str(exc))
+        try:
+            instruction = self.memory.resolve(reply, scene)
+        except InstructionParseError:
+            instruction = question
+        if instruction.clarification_needed == question.clarification_needed:
+            self._unclear_replies += 1
+            if self._unclear_replies >= self.max_attempts:
+                return self._failure(f"réponse incomprise {self._unclear_replies} fois : mission abandonnée")
+        else:
+            self._unclear_replies = 0
+        self.instruction = instruction
+        self.memory.remember(instruction)
+        return self._run_mission(instruction)
+
+    def _run_mission(self, instruction: Instruction) -> MissionResult:
+        """Objectif compris : question, rangement, ou déplacement avec reprises."""
         if instruction.clarification_needed:
             self.call_tool("ask_clarification", {"question": instruction.clarification_needed})
             assert self.result is not None
             return self.result
+
+        # Au repos, le bras peut cacher un cube ou un plateau. Consigne claire : il
+        # se pousse, puis l'ambiguïté est rejugée sur la photo dégagée.
+        scene = self._require_scene()
+        if any(item.partial for item in [*scene.objects, *scene.platforms]):
+            self._arm_in_view = True
+            try:
+                self.call_tool("observe_scene")
+            except ObservationError as exc:
+                return self._failure(str(exc))
+            instruction = self.instruction = detect_ambiguity(instruction, self._require_scene())
+            if instruction.clarification_needed:
+                self.memory.remember(instruction)
+                self.call_tool("ask_clarification", {"question": instruction.clarification_needed})
+                assert self.result is not None
+                return self.result
+
+        if instruction.action == "sort_objects":
+            return self._run_sort(instruction)
 
         while True:
             self.attempts += 1
@@ -480,6 +698,8 @@ class Agent:
                     self.result = verdict
                     return verdict
                 self.last_error = verdict.last_error or verdict.explanation
+            except (ReachRefused, GraspError) as exc:
+                return self._failure(str(exc))
             except AgentError as exc:
                 self.last_error = str(exc)
 
@@ -490,10 +710,132 @@ class Agent:
                 self.plan = replan(instruction, self.scene, self.attempts)
                 self.plan_id = _plan_key(self.plan)
                 self._plans[self.plan_id] = self.plan
+            except ReachError as exc:
+                return self._failure(str(exc))
             except (PlanningError, ObservationError) as exc:
                 self.last_error = str(exc)
 
         return self._failure(self.last_error or "mission non menée à son terme")
+
+    def _run_sort(self, instruction: Instruction) -> MissionResult:
+        """Rangement (S3, S4, S7, S8, S9) : un objet à la fois, nouvelle observation entre deux.
+
+        Les destinations sont fixées sur la scène de départ (``SuiviTri``). À
+        chaque tour, le plus dégagé des objets mal placés est déplacé. Un échec
+        est retenté pour cet objet seul, au plus ``max_attempts`` fois, puis
+        l'objet est abandonné sans bloquer les autres. Le verdict final compare
+        la dernière photo à la scène de départ, avec tous les déplacements.
+        """
+        try:
+            depart = self._require_scene()
+            suivi = SuiviTri(instruction, depart)
+        except (ObservationError, PlanningError) as exc:
+            return self._sort_failure(str(exc))
+        total = len(suivi.en_attente())
+        # Garde-fou : chaque objet a droit à max_attempts essais.
+        budget = max(1, total) * self.max_attempts
+        executed: dict[str, PlanAction] = {}
+        unreachable: list[str] = []
+
+        while attente := suivi.en_attente():
+            scene = suivi.scene
+            candidates: dict[str, Any] = {}
+            unreachable = []
+            for cible in attente:
+                if cible.echecs >= self.max_attempts:
+                    continue
+                plateau = suivi.plateau(cible)
+                if cible.vu is None or plateau is None:
+                    absent = cible.depart.id if cible.vu is None else cible.plateau.id
+                    unreachable.append(f"{cible.depart.id} ({absent} n'est plus visible)")
+                    continue
+                try:
+                    # Un objet caché ou hors de portée ne bloque pas les autres.
+                    candidates[cible.vu.id] = (cible, plan_move(cible.vu, plateau, scene))
+                except (PlanningError, SafetyError) as exc:
+                    unreachable.append(f"{cible.depart.id} ({exc})")
+            if not candidates or self.attempts >= budget:
+                break
+
+            action = next_action(Plan(actions=[item[1] for item in candidates.values()]), scene)
+            cible = candidates[action.object_id][0]
+            self.attempts += 1
+            self.progress = (max(1, total - len(attente) + 1), max(total, 1))
+            self.plan = Plan(actions=[action])
+            self.plan_id = _plan_key(self.plan)
+            self._plans[self.plan_id] = self.plan
+            record = {
+                "step": self.attempts,
+                "object": cible.depart.id,
+                "color": cible.depart.color,
+                "size": cible.depart.size,
+                "destination": cible.plateau.id,
+                "status": "ok",
+            }
+            self.moves.append(record)
+            if cible.au_depart:
+                executed[cible.depart.id] = action.model_copy(
+                    update={"object_id": cible.depart.id, "destination_id": cible.plateau.id}
+                )
+            try:
+                self.call_tool("move_robot")
+            except AgentError as exc:
+                self.last_error = str(exc)
+                record["status"] = f"échec : {exc}"
+            try:
+                self.call_tool("observe_scene")
+            except AgentError as exc:
+                return self._sort_failure(str(exc))
+            suivi.mettre_a_jour(self._require_scene())
+            if suivi.range(cible):
+                record["status"] = "ok"  # seule la photo fait foi
+            else:
+                if record["status"] == "ok":
+                    record["status"] = "échec : objet non vu sur le plateau après le dépôt"
+                    self.last_error = f"{cible.depart.id} non vu sur {cible.plateau.id}"
+                cible.echecs += 1
+
+        # Verdict sur l'ensemble : scène de départ et tous les déplacements.
+        self.scene_before = depart
+        self.executed_plan = Plan(actions=list(executed.values())) if executed else None
+        try:
+            self.call_tool("verify_result")
+        except AgentError as exc:
+            return self._sort_failure(str(exc))
+        assert self.result is not None
+        restants = [cible.depart.id for cible in suivi.en_attente()]
+        if self.result.success and not restants:
+            self.result = self.result.model_copy(
+                update={"attempts": self.attempts,
+                        "explanation": f"{self.result.explanation} {self._moves_report()}"}
+            )
+            return self.result
+        reason = self.result.last_error or f"objet(s) non rangé(s) : {', '.join(restants)}"
+        abandoned = [c.depart.id for c in suivi.en_attente() if c.echecs >= self.max_attempts]
+        if abandoned:
+            reason = f"{reason}. Abandonné(s) après {self.max_attempts} essais : {', '.join(abandoned)}"
+        if unreachable:
+            reason = f"{reason}. Non planifiable(s) : {'; '.join(unreachable)}"
+        return self._sort_failure(reason)
+
+    def _moves_report(self) -> str:
+        if not self.moves:
+            if self.result is not None and self.result.success:
+                return "Aucun déplacement : la scène était déjà rangée."
+            return "Aucun déplacement effectué."
+        lines = [
+            f"{m['step']}. {m['object']} → {m['destination']}"
+            + ("" if m["status"] == "ok" else f" ({m['status']})")
+            for m in self.moves
+        ]
+        return "Déplacements : " + " ; ".join(lines) + "."
+
+    def _sort_failure(self, reason: str) -> MissionResult:
+        result = self._failure(reason)
+        self.result = result.model_copy(
+            update={"explanation": f"{result.explanation} {self._moves_report()}"}
+        )
+        return self.result
 
     def _failure(self, reason: str) -> MissionResult:
         self.last_error = reason
@@ -513,9 +855,7 @@ class Agent:
     ) -> MissionResult:
         """Mission pilotée par le modèle : il n'a que les six outils, jamais la sandbox."""
         driver = model or FallbackToolModel(self)
-        self.result = None
-        self.last_error = None
-        self.attempts = 0
+        self._reset_mission()
         try:
             instruction = self._read_consigne(phrase)
         except ObservationError as exc:
@@ -530,20 +870,27 @@ class Agent:
             assert self.result is not None
             return self.result
 
-        for _ in range(max_steps):
-            try:
-                decision = driver.next_step(history, TOOL_SCHEMAS)
-            except Exception as exc:
-                self.last_error = f"modèle illisible : {exc}"
+        for index in range(max_steps + 1):
+            verifie = self.result is not None and self.result.success
+            if index == max_steps and not verifie:
                 break
-            if isinstance(decision, str):
-                history.append({"role": "assistant", "content": decision})
+            try:
+                # Après un succès, le modèle peut conclure sans disposer d'un ordre robot.
+                decision = driver.next_step(history, [] if verifie else TOOL_SCHEMAS)
+            except Exception as exc:
+                if not verifie:
+                    self.last_error = f"modèle illisible : {exc}"
+                break
+            texte = decision if isinstance(decision, str) else decision.content
+            if texte.strip():
+                self.messages.append({"index": len(self.messages), "text": texte})
+            if isinstance(decision, str) or verifie:
                 break
             call_id = f"call-{len(history)}"
             history.append(
                 {
                     "role": "assistant",
-                    "content": "",
+                    "content": decision.content,
                     "tool_calls": [
                         {
                             "id": call_id,
@@ -566,8 +913,9 @@ class Agent:
                         "content": str(outcome),
                     }
                 )
-                if decision.name == "verify_result" and self.result is not None and self.result.success:
-                    break
+            except (ReachRefused, GraspError) as exc:
+                self.attempts = max(1, self.attempts)
+                return self._failure(str(exc))
             except AgentError as exc:
                 history.append(
                     {
@@ -624,8 +972,7 @@ class FallbackToolModel:
         for name in self.SCRIPT:
             if name not in called:
                 return ToolCall(name=name)
-        status = self._agent.result.status if self._agent.result else "sans verdict"
-        return f"Mission terminée : {status}."
+        return ""
 
 
 # --- aide -----------------------------------------------------------------------

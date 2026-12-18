@@ -266,3 +266,17 @@ def test_colored_object_between_jaws_is_seen():
     gripper = cv2.imread(str(SCENES / "gripper_empty_rgb.png"), cv2.IMREAD_COLOR)
     cv2.rectangle(gripper, (360, 420), (440, 500), (0, 0, 220), -1)  # carré rouge (BGR)
     assert object_in_gripper(gripper) == (True, "red")
+
+
+def test_cube_dans_l_ombre_d_un_montant_n_est_pas_partiel():
+    # Capture réelle (S1, seed 1878) : l'ombre douce d'un montant du cadre
+    # assombrit la face supérieure du cube bleu (186 → 168). Avec un seuil de
+    # 85 %, la face tombait à 451 px et le cube était refusé comme « caché ».
+    rgb = decode_rgb((SCENES / "ombre_S1_rgb.png").read_bytes())
+    depth = decode_depth((SCENES / "ombre_S1_depth.png").read_bytes())
+    cubes = {d.color: d for d in detect_cubes(rgb, depth) if d.type == "cube"}
+    bleu = cubes["blue"]
+    assert not bleu.partial
+    assert bleu.size == "small"
+    assert 500 <= bleu.area_px <= 700
+    assert abs(bleu.u - 915) <= 4 and abs(bleu.v - 534) <= 4

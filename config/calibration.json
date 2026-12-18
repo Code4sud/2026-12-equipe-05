@@ -11,6 +11,19 @@
     "_source": "fx = côté de la face supérieure (px) x profondeur / hauteur du cube, mesuré sur ~80 cubes de S1 à S9 (24 px à 0,984 m pour 2,5 cm). Centre optique au centre de l'image (caméra Gazebo idéale)."
   },
   "extrinsics": {
+    "yaw_deg": -0.2,
+    "camera_position_m": [
+      0.2603,
+      -0.002,
+      0.989
+    ],
+    "_source": "Ajustement sur le bout du doigt fixe, repère sandbox calculé à partir des angles mesurés. Voir tests/fixtures/calibration/doigt.json."
+  },
+  "tip_offset_m": 0.1075,
+  "residual_max_m": 0.0011,
+  "held_out_max_m": 0.0015,
+  "_uncertainty": "Résidu sur quatre poses horizontales. La convergence des articulations et le point de contact s'ajoutent à cette erreur.",
+  "pose_extrinsics": {
     "yaw_deg": -2.5,
     "camera_position_m": [
       0.2778,
@@ -18,9 +31,5 @@
       0.989
     ],
     "_source": "Caméra à la verticale (profondeur de la table constante, 1009 mm). z = 1,009 m - 0,02 m (origine base_link 2 cm au-dessus de la table). Yaw et XY ajustés par fit_calibration() sur tests/fixtures/calibration/points.json."
-  },
-  "tip_offset_m": 0.1075,
-  "residual_max_m": 0.0085,
-  "held_out_max_m": 0.0107,
-  "_uncertainty": "residual_max_m est mesuré sur les points du réglage, donc optimiste : compter 1 à 2 cm. Yaw mal déterminé : yaw = 0 donne 1,16 cm d'erreur max contre 0,85 cm, et déplace certains points de 2,2 cm. Aucune pose mesurée au-delà de x = 0,22 m. À refaire avec des poses plus lointaines."
+  }
 }

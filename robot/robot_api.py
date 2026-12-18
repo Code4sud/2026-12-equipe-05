@@ -21,12 +21,18 @@ from config.settings import (
     BASE_URL,
     GRIPPER_LIMIT,
     GRIPPER_MIN_TRAVEL,
+    GRIPPER_OPEN_TOLERANCE,
+    GRIPPER_DEPART_TIMEOUT,
     GRIPPER_START_TIMEOUT,
     GRIPPER_STEADY_DEG,
     GRIPPER_STEADY_READS,
     GRIPPER_TOLERANCE,
     HTTP_TIMEOUT,
     IDLE_TIMEOUT,
+    JOINT_SETTLE_DEG,
+    READY_TIMEOUT,
+    SETTLE_TIMEOUT,
+    WAIT_MODE,
     JOINT_LIMITS,
     POSE_LIMITS,
     POLL_INTERVAL,
@@ -142,13 +148,22 @@ class SandboxClient:
             )
         )
 
-    def ensure_ready(self) -> None:
-        """Refuse toute commande si le robot est déconnecté ou occupé."""
+    def ensure_ready(self, timeout: Optional[float] = None) -> None:
+        """Refuse toute commande si le robot est déconnecté ; s'il est occupé,
+        attend qu'il se libère (``READY_TIMEOUT`` s) avant de refuser.
+
+        Sans cette attente, la fin de course de la pince ou la stabilisation
+        après un arrêt faisaient refuser tous les ordres suivants d'un coup.
+        """
         state = self.get_state()
         if not state["status"]["connected"]:
             raise NotReadyError("robot non connecté : commande refusée")
+        if WAIT_MODE == "tolerance":
+            # La sandbox accepte un ordre pendant la fin de convergence du
+            # précédent : seul compte que le robot soit connecté.
+            return
         move = state["move"]["data"]
-        if any(
+        if not any(
             (
                 move["planning"],
                 move["executing"],
@@ -157,7 +172,11 @@ class SandboxClient:
                 move["gripper_executing"],
             )
         ):
-            raise NotReadyError(f"robot occupé (état {move['state']}) : commande refusée")
+            return
+        try:
+            self.wait_until_settled(timeout=READY_TIMEOUT if timeout is None else timeout, calm=0.5)
+        except TimeoutError:
+            raise NotReadyError(f"robot occupé (état {move['state']}) : commande refusée") from None
 
     def wait_until_idle(self, timeout: Optional[float] = None) -> Dict[str, Any]:
         """Attend la fin du mouvement courant, avec timeout.
@@ -239,8 +258,32 @@ class SandboxClient:
                 error_code=body.get("error_code"),
             )
         if wait:
-            self.wait_until_idle()
+            self._wait_motion(body)
         return body
+
+    def _wait_motion(self, body: Dict[str, Any]) -> None:
+        """Après un POST de mouvement réussi : à la tolérance près, ou au repos."""
+        final = body.get("final_joints_deg")
+        if WAIT_MODE == "tolerance" and isinstance(final, dict) and final:
+            self._wait_joints(final)
+        else:
+            self.wait_until_idle()
+
+    def _wait_joints(self, final: Dict[str, Any]) -> None:
+        """Attend que l'état publié soit à JOINT_SETTLE_DEG des angles finaux.
+
+        Le POST a déjà confirmé le mouvement : passé SETTLE_TIMEOUT, on rend
+        la main sans erreur (seule la fin de convergence manque).
+        """
+        targets = {k: float(v) for k, v in final.items() if isinstance(v, (int, float))}
+        deadline = time.monotonic() + SETTLE_TIMEOUT
+        while True:
+            joints = self.get_state()["joints"]["data"]
+            if all(abs(float(joints.get(k, v)) - v) <= JOINT_SETTLE_DEG for k, v in targets.items()):
+                return
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(self.poll_interval)
 
     def move_joints(self, wait: bool = True, **targets: float) -> Dict[str, Any]:
         """Déplace les articulations cibles (degrés), hors gripper.
@@ -261,7 +304,7 @@ class SandboxClient:
                 error_code=body.get("error_code"),
             )
         if wait:
-            self.wait_until_idle()
+            self._wait_motion(body)
         return body
 
     def move_gripper(self, gripper: float, wait: bool = True) -> Dict[str, Any]:
@@ -283,21 +326,25 @@ class SandboxClient:
             return body
         closing = gripper < start
         angle = self._wait_gripper(gripper, start)
-        if abs(angle - gripper) <= GRIPPER_TOLERANCE:
-            # Cible atteinte : l'API finit la convergence avant de repasser au
-            # repos, et refuserait la commande suivante d'ici là.
-            try:
-                self.wait_until_idle()
-            except MotionFailedError:
-                pass  # l'angle fait foi (ex. « Action canceled » d'une commande précédente)
+        reached = abs(angle - gripper) <= GRIPPER_TOLERANCE
+        # Une ouverture presque complète suffit : la fin de course est lente.
+        opened = not closing and angle >= gripper - GRIPPER_OPEN_TOLERANCE
+        if reached or opened:
+            if WAIT_MODE == "idle":
+                # Attente complète : l'état repasse au repos ≈ 12 s plus tard.
+                try:
+                    self.wait_until_idle()
+                except MotionFailedError:
+                    pass  # l'angle fait foi (ex. « Action canceled » d'une commande précédente)
             return {**body, "gripper": angle}
         if closing and angle <= start - GRIPPER_MIN_TRAVEL:
             # Pince bloquée avant la cible : un objet est entre les mâchoires.
             # Elle peut rester « en cours » tant qu'elle serre : attente courte.
-            try:
-                self.wait_until_idle(timeout=GRIPPER_START_TIMEOUT)
-            except (MotionFailedError, TimeoutError):
-                pass
+            if WAIT_MODE == "idle":
+                try:
+                    self.wait_until_idle(timeout=GRIPPER_START_TIMEOUT)
+                except (MotionFailedError, TimeoutError):
+                    pass
             return {**body, "gripper": angle, "blocked": True}
         raise MotionFailedError(
             status="gripper_mismatch",
@@ -310,24 +357,36 @@ class SandboxClient:
         Les indicateurs de mouvement de /state/robot passent à « occupé » avec
         retard et la pince met plusieurs secondes : on juge donc sur l'angle.
         Il se fige soit sur la cible, soit sur un objet tenu entre les mâchoires.
-        Sans aucun mouvement après GRIPPER_START_TIMEOUT, on rend l'angle tel quel.
+        Sans vraie course vers la cible après GRIPPER_DEPART_TIMEOUT, et si la sandbox
+        ne signale plus la pince en mouvement, on rend l'angle tel quel.
         """
         began = time.monotonic()
         deadline = began + self.idle_timeout
         previous: Optional[float] = None
         steady = 0
+        opening = target > start
         while True:
-            angle = self.gripper_angle()
+            state = self.get_state()
+            angle = float(state["joints"]["data"]["gripper"])
             if abs(angle - target) <= GRIPPER_TOLERANCE:
                 return angle
-            moved = abs(angle - start) > GRIPPER_STEADY_DEG
+            # Ouverture assez large : inutile d'attendre la fin de course lente.
+            if opening and WAIT_MODE == "tolerance" and angle >= target - GRIPPER_OPEN_TOLERANCE:
+                return angle
+            # Un demi-degré de dérive après l'ouverture n'est pas un départ : il faut
+            # une vraie course vers la cible (constaté le 18 décembre, S5 seed 1).
+            travel = angle - start if opening else start - angle
+            moved = travel >= GRIPPER_MIN_TRAVEL
             if previous is not None and abs(angle - previous) <= GRIPPER_STEADY_DEG:
                 steady += 1
             else:
                 steady = 0
             if moved and steady >= GRIPPER_STEADY_READS:
                 return angle
-            if not moved and time.monotonic() - began >= GRIPPER_START_TIMEOUT:
+            # La mâchoire peut buter plusieurs secondes sur un cube de travers avant
+            # de le redresser : tant que la sandbox travaille, on attend.
+            working = state["move"]["data"].get("gripper_executing", False)
+            if not moved and not working and time.monotonic() - began >= GRIPPER_DEPART_TIMEOUT:
                 return angle
             if time.monotonic() >= deadline:
                 raise TimeoutError(f"pince toujours en mouvement après {self.idle_timeout} s")
@@ -362,12 +421,53 @@ class SandboxClient:
             f"/sandbox/scenario/{scenario_id}",
             json={"seed": seed},
         ).json()
-        return bool(body.get("sucess", body.get("success", False)))
+        # La sandbox répond désormais {"seed": …} sans champ success : un 200
+        # vaut chargement réussi (une erreur arrive en HTTP >= 400). Un ancien
+        # « success: false » (ou « sucess », faute côté serveur) reste un refus.
+        for cle in ("success", "sucess"):
+            if cle in body and not body[cle]:
+                return False
+        # Juste après le chargement, la sandbox déclare le bras « moving »
+        # quelques secondes (≈ 6 s constatées) : sans cette attente, la commande
+        # suivante est refusée par ensure_ready, une fois sur deux selon le moment.
+        self.wait_until_settled()
+        return True
+
+    def wait_until_settled(self, timeout: Optional[float] = None, calm: float = 1.0) -> Dict[str, Any]:
+        """Attend que le bras reste au repos ``calm`` secondes de suite.
+
+        Contrairement à ``wait_until_idle``, le résultat du dernier mouvement est
+        ignoré : un mouvement arrêté ou raté avant un chargement ne doit pas
+        empêcher de repartir de zéro. TimeoutError si le délai expire.
+        """
+        delay = timeout if timeout is not None else self.idle_timeout
+        deadline = time.monotonic() + delay
+        calm_since: Optional[float] = None
+        while True:
+            state = self.get_state()
+            move = state["move"]["data"]
+            busy = any(
+                move[key]
+                for key in ("planning", "executing", "moving", "manipulator_executing", "gripper_executing")
+            )
+            now = time.monotonic()
+            if busy:
+                calm_since = None
+            elif calm_since is None:
+                calm_since = now
+            elif now - calm_since >= calm:
+                return state
+            if now >= deadline:
+                raise TimeoutError(f"robot toujours occupé après {delay} s")
+            time.sleep(self.poll_interval)
 
     # --- kinématique ------------------------------------------------------
 
     def forward_kinematics(self, **targets: float) -> Dict[str, float]:
-        """Pose cartésienne (x, y, z m ; roll, pitch, yaw degrés) de la pince
-        pour des angles articulaires en degrés. Ne bouge pas le robot."""
+        """Pose du repère terminal de la sandbox, sans mouvement.
+
+        Les articulations et les angles roll, pitch, yaw sont en degrés.
+        Les coordonnées x, y, z sont en mètres.
+        """
         _check_joint_limits(targets)
         return self._request("POST", "/kinematics/forward", json=dict(targets)).json()

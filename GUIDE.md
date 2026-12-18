@@ -50,16 +50,16 @@ Endpoints :
 Limites cartésiennes : `x,y` ∈ [-0,5 ; 0,5] m, `z` ∈ [-0,02 ; 0,5] m. Origine `base_link` : **2 cm au-dessus de la table**.
 Réponse reset/scénario : champ **`sucess`** (faute dans le schéma), pas `success`.
 
-Oreus orchestre le LLM. Le Python reste le seul à appeler la sandbox. Le modèle n’envoie pas de HTTP.
+Oreus ou Gemini traduit la consigne en objectif JSON. Le backend Python valide, planifie et commande la sandbox.
 
 ## Architecture visée
 
 ```
-Utilisateur → Oreus + LLM → outils (observer, détecter, planifier, bouger, vérifier, clarifier)
-                              ↓
-                    Backend Python (vision, sécurité, journal)
-                              ↓
-                    API sandbox → Gazebo / SO-101F
+Utilisateur + scène observée → traduction JSON (Oreus, Gemini ou règles locales)
+                                          ↓
+                     Backend Python (validation, clarification, plan, vérification)
+                                          ↓
+                               API sandbox → Gazebo / SO-101F
 ```
 
 Formats d’échange (issue #2), à figer tout de suite :

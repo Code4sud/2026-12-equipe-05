@@ -24,6 +24,8 @@ from agent.oreus import OreusError, OreusToolModel, chat_completions_url, make_m
 from config.settings import GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS
 from robot.robot_api import MotionFailedError, SandboxError
 
+pytestmark = pytest.mark.usefixtures("mode_pose")
+
 
 # --- doublures ----------------------------------------------------------------
 
@@ -75,7 +77,7 @@ class FailingVerifier:
     def __init__(self):
         self.calls = 0
 
-    def verify(self, instruction, scene) -> MissionResult:
+    def verify(self, instruction, scene, **_context) -> MissionResult:
         self.calls += 1
         return MissionResult(
             status="failure",
@@ -111,7 +113,7 @@ def cube(id, color, size="small", x=0.2, y=0.0) -> dict:
     }
 
 
-def tray(id, color, x=0.3, y=0.15) -> dict:
+def tray(id, color, x=0.25, y=0.15) -> dict:
     return {"id": id, "color": color, "position": {"x": x, "y": y}}
 
 
@@ -170,9 +172,9 @@ def test_s1_le_journal_horodate_chaque_appel():
     agent = make_agent()
     process_instruction("Dépose le cube bleu sur le plateau bleu", agent)
 
-    names = [entry.name for entry in agent.journal]
+    names = [entry.name for entry in agent.journal if entry.name != "robot_step"]
     assert names == ["observe_scene", "move_robot", "observe_scene", "verify_result"]
-    assert [entry.index for entry in agent.journal] == [0, 1, 2, 3]
+    assert [entry.index for entry in agent.journal] == list(range(len(agent.journal)))
     assert all(entry.at and entry.timestamp > 0 for entry in agent.journal)
     assert agent.journal[-1].result["status"] == "success"
     assert agent.motion_calls()[0].error is None
@@ -239,8 +241,15 @@ def test_echec_controleur_arret_d_urgence_puis_echec_explicite():
     assert result.attempts == MAX_ATTEMPTS
     assert "MoveIt failed" in (result.last_error or "")
     assert api.stops >= MAX_ATTEMPTS, "emergency_stop sur chaque échec"
-    refused = [entry for entry in agent.journal if entry.error]
+    refused = [entry for entry in agent.journal if entry.error and entry.name != "robot_step"]
     assert refused and all("échec du contrôleur" in (entry.error or "") for entry in refused)
+    echecs = [entry for entry in agent.journal if entry.name == "robot_step" and entry.error]
+    assert echecs
+    for etape in echecs:
+        debut = agent.journal[etape.arguments["start"]]
+        assert debut.name == "robot_step"
+        assert debut.arguments["step"] == etape.arguments["step"]
+        assert "MoveIt failed" in etape.error
 
 
 def test_une_nouvelle_tentative_est_tentee_apres_un_echec():
@@ -427,14 +436,14 @@ def test_run_agent_enchaine_les_outils_demandes():
     result = run_agent("Dépose le cube bleu sur le plateau bleu", agent, model=model)
 
     assert result.status == "success"
-    assert [entry.name for entry in agent.journal][:5] == [
+    assert [entry.name for entry in agent.journal if entry.name != "robot_step"] == [
         "observe_scene",
         "detect_objects",
         "move_robot",
         "observe_scene",
         "verify_result",
     ]
-    assert model.seen_tools == TOOL_SCHEMAS
+    assert model.seen_tools == []
 
 
 def test_run_agent_sans_modele_utilise_le_repli():
@@ -489,7 +498,10 @@ def test_oreus_declare_les_six_outils_et_renvoie_l_appel():
     session = FakeSession(
         {
             "choices": [
-                {"message": {"tool_calls": [{"function": {"name": "detect_objects", "arguments": "{}"}}]}}
+                {"message": {
+                    "content": "J’identifie les cubes.",
+                    "tool_calls": [{"function": {"name": "detect_objects", "arguments": "{}"}}],
+                }}
             ]
         }
     )
@@ -497,7 +509,7 @@ def test_oreus_declare_les_six_outils_et_renvoie_l_appel():
 
     decision = model.next_step([{"role": "user", "content": "salut"}], TOOL_SCHEMAS)
 
-    assert decision == ToolCall(name="detect_objects")
+    assert decision == ToolCall(name="detect_objects", content="J’identifie les cubes.")
     sent = session.requests[0]
     assert sent["url"] == "https://app.oreus.ai/api/v1/external/inference/chat/completions"
     assert sent["headers"]["Authorization"] == "Bearer k"
@@ -536,3 +548,79 @@ def test_oreus_non_configure_retombe_sur_le_parseur_local():
     assert make_model() is None
     with pytest.raises(OreusError):
         OreusToolModel(base_url="", model="")
+
+@pytest.mark.parametrize("outil", [None, "move_robot", "control_gripper"])
+def test_cube_hors_de_portee_arrete_la_mission_sans_mouvement(outil):
+    scene = Scene.model_validate({"objects": [cube("far", "blue", x=0.375, y=0.193)]})
+    api = FakeApi()
+    agent = make_agent(scene=scene, api=api)
+
+    if outil is None:
+        result = agent.process_instruction("Prends le cube bleu.")
+    else:
+        arguments = {"state": "open"} if outil == "control_gripper" else {}
+        model = ScriptedModel([ToolCall(name=outil, arguments=arguments)])
+        result = agent.run_agent("Prends le cube bleu.", model=model)
+
+    assert result.status == "failure"
+    assert result.attempts == 1
+    assert "cube hors de portée" in result.last_error
+    assert api.calls == []
+    assert [entry.name for entry in agent.journal] == ["observe_scene", outil or "move_robot"]
+
+
+def test_replan_interrompt_la_mission_si_le_cube_est_desormais_hors_de_portee():
+    scene = Scene.model_validate({
+        "objects": [cube("c_blue", "blue", x=0.375, y=0.193)],
+        "platforms": [tray("t_blue", "blue")],
+    })
+    api = FakeApi()
+    verifier = FailingVerifier()
+    agent = Agent(
+        api=api, observer=StaticSceneObserver(scene, repeat=[S1]), verifier=verifier,
+    )
+
+    result = agent.process_instruction("Dépose le cube bleu sur le plateau bleu.")
+
+    assert result.attempts == 1
+    assert "cube hors de portée" in result.last_error
+    assert verifier.calls == 1
+    assert sum(entry.name == "move_robot" for entry in agent.journal) == 1
+
+
+def _a_moitie_cachee(scene: Scene, *, plateau: bool = True) -> Scene:
+    copie = scene.model_copy(deep=True)
+    (copie.platforms if plateau else copie.objects)[0].partial = True
+    return copie
+
+
+class VueGenee(FlakyObserver):
+    """Le bras cache un élément jusqu'à son premier mouvement."""
+
+    def observe(self) -> Scene:
+        scene = super().observe()
+        return scene if self.api.motions else _a_moitie_cachee(scene)
+
+
+def test_le_bras_se_pousse_quand_il_cache_le_plateau():
+    # S1 seed 1 depuis la page, 18 décembre : plateau à moitié sous le bras au
+    # repos, trois photos identiques, puis échec sans un seul mouvement.
+    api = FakeApi()
+    observer = VueGenee(api)
+    agent = Agent(api=api, observer=observer, verifier=AlwaysSuccessVerifier())
+
+    result = process_instruction("Dépose le cube bleu sur le plateau bleu", agent)
+
+    assert result.status == "success"
+    assert result.attempts == 1
+    assert observer.last_motion[:2] == [None, "move_joints"]
+
+
+def test_une_vue_genee_ne_fait_pas_bouger_avant_une_question():
+    api = FakeApi()
+    agent = make_agent(scene=_a_moitie_cachee(AMBIGUOUS), api=api)
+
+    result = process_instruction("Dépose le cube rouge sur le plateau bleu", agent)
+
+    assert result.status == "clarification_needed"
+    assert api.motions == []

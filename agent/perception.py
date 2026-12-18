@@ -1,9 +1,10 @@
-"""Vision branchée sur l'agent, et vérificateur encore injectable.
+"""Vision branchée sur l'agent, et protocole du vérificateur.
 
 - ``CameraSceneObserver`` lit les caméras de la sandbox et renvoie une ``Scene`` ;
-- ``ResultVerifier`` compare la scène finale à la consigne.
+- ``ResultVerifier`` compare la scène finale à la consigne et rend un
+  ``MissionResult``. L'implémentation est ``verification.SceneVerifier``.
 
-Le vérificateur (#10) n'est pas encore écrit. ``StaticSceneObserver`` et
+L'agent reçoit ces objets par argument. ``StaticSceneObserver`` et
 ``AlwaysSuccessVerifier`` servent aux tests et à la simulation.
 """
 
@@ -11,7 +12,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from agent.models import Instruction, MissionResult, Scene
+from agent.models import Instruction, MissionResult, Plan, Scene
 from vision.calibration import Calibration, load_calibration
 from vision.vision import decode_depth, decode_rgb, observe
 
@@ -23,9 +24,20 @@ class SceneObserver(Protocol):
 
 
 class ResultVerifier(Protocol):
-    """Ce que le vérificateur fournit : un verdict confronté à la consigne."""
+    """Ce que le vérificateur fournit : un verdict confronté à la consigne.
 
-    def verify(self, instruction: Instruction, scene: Scene) -> MissionResult: ...
+    ``scene`` est la seconde observation. ``before`` et ``plan`` sont la scène
+    et le plan de la tentative : ils disent quel objet devait aller où.
+    """
+
+    def verify(
+        self,
+        instruction: Instruction,
+        scene: Scene,
+        *,
+        before: Scene | None = None,
+        plan: Plan | None = None,
+    ) -> MissionResult: ...
 
 
 class CameraSceneObserver:
@@ -61,13 +73,13 @@ class StaticSceneObserver:
 
 
 class AlwaysSuccessVerifier:
-    """Vérificateur qui déclare la mission réussie. Utilisé tant que #10 n'existe pas."""
+    """Vérificateur qui déclare la mission réussie. Réservé aux tests."""
 
     def __init__(self, explanation: str = "Mission vérifiée : l'objet est à la destination demandée."):
         self._explanation = explanation
         self.calls = 0
 
-    def verify(self, instruction: Instruction, scene: Scene) -> MissionResult:
+    def verify(self, instruction: Instruction, scene: Scene, **_context) -> MissionResult:
         self.calls += 1
         return MissionResult(
             status="success",

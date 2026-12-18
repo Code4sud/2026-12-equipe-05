@@ -5,6 +5,7 @@ jamais d'une adresse en dur dans le code métier.
 """
 
 import json
+import math
 import os
 from pathlib import Path
 
@@ -51,6 +52,26 @@ GRIPPER_DEFAULT = 17.0
 # cible, après avoir bougé, signale un objet entre les mâchoires.
 GRIPPER_TOLERANCE = float(os.environ.get("GRIPPER_TOLERANCE", "2.0"))
 GRIPPER_MIN_TRAVEL = float(os.environ.get("GRIPPER_MIN_TRAVEL", "5.0"))
+# Ouverture : seule compte une pince assez ouverte pour passer autour du cube.
+# Constaté : ouverture vers 60 arrêtée à 58 en fin de course lente, puis jugée
+# en échec alors que la pince finissait de s'ouvrir.
+GRIPPER_OPEN_TOLERANCE = float(os.environ.get("GRIPPER_OPEN_TOLERANCE", "6.0"))
+
+# Avant chaque ordre, attente que le bras se libère (fin de course de la pince,
+# stabilisation après un chargement ou un arrêt) au lieu d'un refus immédiat.
+READY_TIMEOUT = float(os.environ.get("SANDBOX_READY_TIMEOUT", "15.0"))
+
+# Attente après un mouvement. Mesuré le 2026-12-17 : le POST d'un mouvement
+# rend la main quand MoveIt a fini (final_joints_deg déjà à la cible), puis
+# l'état publié converge lentement (≈ 5 s pour le dernier degré) et la pince
+# met ≈ 12 s à repasser « au repos ». La sandbox accepte l'ordre suivant
+# pendant cette convergence. « tolerance » attend d'être à JOINT_SETTLE_DEG de
+# la cible (au plus SETTLE_TIMEOUT s) ; « idle » rétablit l'attente complète.
+WAIT_MODE = os.environ.get("SANDBOX_WAIT", "tolerance")
+if WAIT_MODE not in ("tolerance", "idle"):
+    raise ValueError("SANDBOX_WAIT doit valoir tolerance ou idle")
+JOINT_SETTLE_DEG = float(os.environ.get("JOINT_SETTLE_DEG", "1.5"))
+SETTLE_TIMEOUT = float(os.environ.get("SETTLE_TIMEOUT", "4.0"))
 
 # Suivi de l'angle : la pince met ~5 s pour 50 degrés et l'API signale le
 # mouvement avec retard. Angle figé = variation <= GRIPPER_STEADY_DEG sur
@@ -59,6 +80,11 @@ GRIPPER_MIN_TRAVEL = float(os.environ.get("GRIPPER_MIN_TRAVEL", "5.0"))
 GRIPPER_STEADY_DEG = float(os.environ.get("GRIPPER_STEADY_DEG", "0.3"))
 GRIPPER_STEADY_READS = int(os.environ.get("GRIPPER_STEADY_READS", "4"))
 GRIPPER_START_TIMEOUT = float(os.environ.get("GRIPPER_START_TIMEOUT", "3.0"))
+# Délai avant de juger qu'une commande de pince n'a rien fait. Constaté le
+# 17 décembre sur S1 seed 1, simulation ralentie : la fermeture a démarré après
+# plus de 3 s. Le bras a reculé en croyant la prise ratée, cube serré entre les
+# doigts, puis la reprise a saisi à vide à l'ancienne place.
+GRIPPER_DEPART_TIMEOUT = float(os.environ.get("GRIPPER_DEPART_TIMEOUT", "10.0"))
 
 # Noms des articulations manipulées par move_joints(), dans l'ordre.
 JOINT_NAMES = tuple(JOINT_LIMITS)
@@ -67,15 +93,16 @@ JOINT_NAMES = tuple(JOINT_LIMITS)
 SCENARIO_IDS = ("S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S9")
 
 # --- Volume de travail utilisé (issue #6) ----------------------------------
-# Boîte conservatrice à l'intérieur des limites de l'API. Le SO-101F atteint
-# environ 30 cm ; ces bornes évitent d'envoyer une cible hors de portée que
-# MoveIt refuserait. À resserrer après mesure sur le simulateur.
+# Boîte de sécurité à l'intérieur des limites de l'API (±0,5 m). En mode
+# joints, les cibles sont au bout des mâchoires : la boîte doit couvrir toute la
+# zone des objets (jusqu'à ~0,42 m). La portée réelle est contrôlée par la
+# cinématique inverse et TOP_DOWN_MAX_RADIUS_M.
 
 WORKSPACE = {
     "x": (float(os.environ.get("WS_X_MIN", "0.05")),
-          float(os.environ.get("WS_X_MAX", "0.35"))),
-    "y": (float(os.environ.get("WS_Y_MIN", "-0.30")),
-          float(os.environ.get("WS_Y_MAX", "0.30"))),
+          float(os.environ.get("WS_X_MAX", "0.45"))),
+    "y": (float(os.environ.get("WS_Y_MIN", "-0.45")),
+          float(os.environ.get("WS_Y_MAX", "0.45"))),
     # z = -0.02 correspond à la surface de la table (origine : 2 cm au-dessus).
     "z": (float(os.environ.get("WS_Z_MIN", "-0.02")),
           float(os.environ.get("WS_Z_MAX", "0.35"))),
@@ -97,20 +124,38 @@ SAFE_POSE = (
 OBSERVE_PAN_DEG = float(os.environ.get("OBSERVE_PAN_DEG", "90.0"))
 
 # Altitude de passage au-dessus d'un objet ou d'un plateau.
-APPROACH_Z = float(os.environ.get("APPROACH_Z", "0.12"))
+APPROACH_Z = float(os.environ.get("APPROACH_Z", "0.08"))
+
+GRASP_MODE = os.environ.get("GRASP_MODE", "joints")
+if GRASP_MODE not in ("pose", "joints"):
+    raise ValueError("GRASP_MODE doit valoir pose ou joints")
 
 # Altitude de saisie selon la taille du cube (centre de la pince sur le cube).
-GRASP_Z_SMALL = float(os.environ.get("GRASP_Z_SMALL", "0.035"))
-GRASP_Z_LARGE = float(os.environ.get("GRASP_Z_LARGE", "0.060"))
+# Table à −20 mm, dessus du petit cube à +5 mm. En mode articulaire,
+# les doigts doivent descendre sous la face supérieure pour serrer le cube.
+GRASP_Z_SMALL = float(os.environ.get(
+    "GRASP_Z_SMALL", "-0.010" if GRASP_MODE == "joints" else "0.035"
+))
+# Grand cube : dessus à +15 mm. À -5 mm, les doigts sont 20 mm sous la face
+# supérieure et 15 mm au-dessus de la table. À +60 mm, ils se fermaient à vide.
+GRASP_Z_LARGE = float(os.environ.get(
+    "GRASP_Z_LARGE", "-0.005" if GRASP_MODE == "joints" else "0.060"
+))
 
 # Altitude de dépôt : légèrement au-dessus du fond du plateau.
 PLACE_Z = float(os.environ.get("PLACE_Z", "0.045"))
 
+# Rayon horizontal du bout des mâchoires, avant compensation de TIP_OFFSET_M.
+# Voir README.md pour l'estimation géométrique et la marge retenue.
+TOP_DOWN_MAX_RADIUS_M = float(os.environ.get("TOP_DOWN_MAX_RADIUS_M", "0.41"))
+if not math.isfinite(TOP_DOWN_MAX_RADIUS_M) or TOP_DOWN_MAX_RADIUS_M <= 0:
+    raise ValueError("TOP_DOWN_MAX_RADIUS_M doit être un rayon positif et fini")
+
 # --- Pince (degrés, plage 0 à 94.9) ----------------------------------------
 # Valeurs provisoires : à mesurer sur la sandbox (butée ouverte / saisie ferme).
 
-GRIPPER_OPEN = float(os.environ.get("GRIPPER_OPEN", "60.0"))
-GRIPPER_GRASP = float(os.environ.get("GRIPPER_GRASP", "20.0"))
+GRIPPER_OPEN = float(os.environ.get("GRIPPER_OPEN", "30.0"))
+GRIPPER_GRASP = float(os.environ.get("GRIPPER_GRASP", "0.0"))
 
 # --- Garde-fous du plan -----------------------------------------------------
 
@@ -136,12 +181,20 @@ PLACED_TOP_Z_MAX = float(os.environ.get("PLACED_TOP_Z_MAX", "0.025"))
 # Écart entre deux cubes déposés sur un même plateau (mètres). Doit rester
 # inférieur à TRAY_HALF_SIZE pour que les dépôts décalés restent sur le plateau.
 DROP_SPACING = float(os.environ.get("DROP_SPACING", "0.03"))
+# Même écart quand un grand cube (3,5 cm) est en jeu : à 3 cm, ils se chevauchent.
+DROP_SPACING_LARGE = float(os.environ.get("DROP_SPACING_LARGE", "0.04"))
+# Marge en plus de cet écart pour que la pince s'ouvre sans toucher le voisin.
+DROP_CLEARANCE = float(os.environ.get("DROP_CLEARANCE", "0.01"))
 
 # Distance entre le point piloté par /move/pose/manipulator et le bout des
 # mâchoires, dans la direction du bras (mètres). Mesurée par la calibration,
 # donc lue dans config/calibration.json.
 _CALIBRATION = json.loads((Path(__file__).parent / "calibration.json").read_text(encoding="utf-8"))
 TIP_OFFSET_M = float(os.environ.get("TIP_OFFSET_M", _CALIBRATION["tip_offset_m"]))
+
+# Rangement (#12) : un cube dont la taille apparente change (en partie caché) reste
+# le même s'il a bougé de moins de cette distance entre deux photos (mètres). Un cube fait 2,5 à 3,5 cm.
+SAME_OBJECT_RADIUS = float(os.environ.get("SAME_OBJECT_RADIUS", "0.03"))
 
 # Nombre maximal de replanifications après un échec, pour une même consigne.
 MAX_ATTEMPTS = int(os.environ.get("MAX_ATTEMPTS", "3"))
@@ -159,3 +212,27 @@ OREUS_MODEL = os.environ.get("OREUS_MODEL", "")
 
 # Délai d'attente d'une réponse du service du modèle, en secondes.
 OREUS_HTTP_TIMEOUT = float(os.environ.get("OREUS_HTTP_TIMEOUT", "30.0"))
+
+# --- Saisie cartésienne échantillonnée en cibles articulaires -----------------
+
+GRASP_MAX_TILT_DEG = float(os.environ.get("GRASP_MAX_TILT_DEG", "45"))
+# Une descente de 4,5 cm en un seul move_joints s'écarte d'au plus ~1,4 mm de
+# la verticale (interpolation articulaire, calculée sur 25 à 38 cm de portée) ;
+# chaque pas coûte ≈ 5 s de planification côté sandbox.
+GRASP_STEP_M = float(os.environ.get("GRASP_STEP_M", "0.06"))
+# Décalage signé du centre de prise ouvert le long de +X du repère sandbox.
+# À 30°, écart de 56 px à 0,74 m entre les bouts des doigts, soit 44 mm.
+OPEN_JAW_OFFSET_M = float(os.environ.get("OPEN_JAW_OFFSET_M", "-0.022"))
+# Grand cube : à 30° la pince s'arrête vers 25,5°, soit ~36 mm pour un cube de
+# 35 mm. Constaté le 17 décembre sur S2 seed 1 : le cube se coince à la
+# descente et la pince ne peut plus se fermer. On ouvre donc plus grand et on
+# recentre la cible entre les doigts. Écart estimé par interpolation linéaire
+# entre 30° (44 mm) et 60° (82 mm) : 63 mm à 45°, à mesurer dans Gazebo.
+GRIPPER_OPEN_LARGE = float(os.environ.get("GRIPPER_OPEN_LARGE", "45.0"))
+OPEN_JAW_OFFSET_LARGE_M = float(os.environ.get("OPEN_JAW_OFFSET_LARGE_M", "-0.0315"))
+if not 0 <= GRASP_MAX_TILT_DEG < 90:
+    raise ValueError("GRASP_MAX_TILT_DEG doit être compris entre 0 et 90° exclu")
+if not math.isfinite(GRASP_STEP_M) or GRASP_STEP_M <= 0:
+    raise ValueError("GRASP_STEP_M doit être un pas positif et fini")
+if not math.isfinite(OPEN_JAW_OFFSET_M):
+    raise ValueError("OPEN_JAW_OFFSET_M doit être fini")

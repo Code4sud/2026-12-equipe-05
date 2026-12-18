@@ -8,3 +8,8 @@ __pycache__/
 
 # Jay (empreinte locale)
 Jay/
+
+# Configuration locale de l'interface (adresse sandbox)
+interface/config.local.js
+
+/logs/
