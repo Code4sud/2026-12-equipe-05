@@ -723,11 +723,11 @@ class Agent:
         if instruction.action == "sort_objects":
             return self._run_sort(instruction)
 
-        # « Le plus près de… » désignerait un autre cube dès que le premier a bougé :
-        # après un échec, on poursuit avec l'objet choisi au départ (constaté le
-        # 18 décembre, panne de la sandbox juste après un dépôt réussi).
+        # Après un échec, on poursuit avec l'objet choisi au départ : « le plus près
+        # de… » en désignerait un autre, et un objet déjà posé serait repris (constaté
+        # le 18 décembre, pannes de la sandbox juste après un dépôt réussi).
         pinned = (instruction.action == "move_object" and instruction.object is not None
-                  and instruction.object.spatial is not None)
+                  and instruction.object.quantity == "one")
         suivi: SuiviTri | None = None
         depart: tuple[Scene, Plan] | None = None
 

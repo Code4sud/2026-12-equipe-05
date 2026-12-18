@@ -64,6 +64,12 @@ PICK_ONLY_STEPS: tuple[PlanStep, ...] = (
 
 _CONTROLLER_STEPS_PER_ACTION = 2
 
+# Écarts d'au plus 2 cm autour du centre du plateau, du plus petit au plus grand (mètres).
+_DROP_NUDGES = sorted(
+    ((i / 400, j / 400) for i in range(-8, 9) for j in range(-8, 9) if math.hypot(i, j) <= 8),
+    key=lambda step: math.hypot(*step),
+)
+
 # Décalages des dépôts autour du centre d'un plateau, en multiples de DROP_SPACING.
 _DROP_SLOTS = ((0, 0), (0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1))
 
@@ -399,12 +405,12 @@ def _plan_from_moves(moves: list[_Move], scene: Scene, skip_placed: bool) -> Pla
     # Dès qu'un grand cube est sur le plateau, les dépôts y sont plus espacés.
     with_large = {
         tray.id for tray in scene.platforms
-        if any(_grasp_size(obj) == "large" and obj.id not in moving and _is_on(obj, tray) for obj in scene.objects)
+        if any(_is_large(obj) and obj.id not in moving and _is_on(obj, tray) for obj in scene.objects)
     }
 
     actions = []
     for move in todo:
-        large = _grasp_size(move.obj) == "large" or move.tray.id in with_large
+        large = _is_large(move.obj) or move.tray.id in with_large
         drop = _drop_point(move.tray, occupied[move.tray.id], DROP_SPACING_LARGE if large else DROP_SPACING)
         occupied[move.tray.id].append(drop)
         if large:
@@ -419,8 +425,15 @@ def _drop_point(tray: Platform, occupied: list[tuple[float, float]], spacing: fl
     Trop près d'un voisin, elle le pousse en lâchant, ou pousse le cube hors du
     plateau (constaté le 18 décembre, S9 seed 1). À défaut, l'emplacement libre
     le plus dégagé.
+
+    Un petit écart autour du centre est essayé avant les emplacements fixes :
+    ceux-ci sont à 1 cm du bord, où une balle a fini (S9 seed 918).
     """
     tx, ty = _xy(tray)
+    for dx, dy in _DROP_NUDGES:
+        slot = tx + dx, ty + dy
+        if all(math.dist(slot, other) >= spacing + DROP_CLEARANCE for other in occupied):
+            return slot
     free = []
     for dx, dy in _DROP_SLOTS:
         slot = tx + dx * spacing, ty + dy * spacing
@@ -437,10 +450,12 @@ def _drop_point(tray: Platform, occupied: list[tuple[float, float]], spacing: fl
 def _pick_action(obj: SceneObject) -> PlanAction:
     x, y = _xy(obj)
     grasp_z = _grasp_z(obj)
-    if (settings.GRASP_MODE == "joints" and obj.type == "cube"
-            and obj.position.z is not None and grasp_z < obj.position.z <= settings.PLACED_TOP_Z_MAX):
+    top = obj.position.z
+    if settings.GRASP_MODE == "joints" and top is not None and grasp_z < top <= settings.PLACED_TOP_Z_MAX:
         # La pince inclinée recule vers la base entre sa pointe et le haut
         # du cube. Avancer la pointe pour centrer les doigts à cette hauteur.
+        # Une balle se serre à mi-hauteur : c'est là qu'il faut être centré.
+        height = top if obj.type == "cube" else max(grasp_z, (top + settings.TABLE_Z) / 2)
         try:
             path = vertical_path(x, y, APPROACH_Z, grasp_z, yaw_deg=obj.yaw_deg,
                                  jaw_offset=jaw_offset_for(_grasp_size(obj)))
@@ -448,7 +463,7 @@ def _pick_action(obj: SceneObject) -> PlanAction:
             raise ReachError(f"cube hors de portée ({obj.id}) : {exc}") from exc
         _, rotation = forward(path[-1], jaw_offset=jaw_offset_for(_grasp_size(obj)))
         direction = rotation[:, 2]
-        avance = (obj.position.z - grasp_z) / -direction[2]
+        avance = (height - grasp_z) / -direction[2]
         x += float(avance * direction[0])
         y += float(avance * direction[1])
     return PlanAction(
@@ -513,15 +528,21 @@ def _driven_point(x: float, y: float) -> tuple[float, float]:
     return x * scale, y * scale
 
 
-def _grasp_size(obj: SceneObject) -> str:
-    """Ouverture de pince à utiliser. La vision ne donne pas de taille aux balles : leur hauteur tranche.
-
-    Constaté le 18 décembre, S9 seed 918 : grosse balle saisie avec l'ouverture
-    des petits objets, pince bloquée après 5° et prise jugée ratée, balle en main.
-    """
+def _is_large(obj: SceneObject) -> bool:
+    """Encombrement sur un plateau. La vision ne donne pas de taille aux balles : leur hauteur tranche."""
     if obj.type == "ball" and obj.position is not None and obj.position.z is not None:
-        return "large" if settings.BALL_LARGE_TOP_Z <= obj.position.z <= settings.PLACED_TOP_Z_MAX else "small"
-    return obj.size or "small"
+        return settings.BALL_LARGE_TOP_Z <= obj.position.z <= settings.PLACED_TOP_Z_MAX
+    return obj.size == "large"
+
+
+def _grasp_size(obj: SceneObject) -> str:
+    """Réglage de pince. Toute balle se prend avec l'ouverture étroite.
+
+    Constaté le 18 décembre, S9 seed 918 : à 45°, le doigt mobile fait rouler la
+    grosse balle avant de la coincer (2 prises perdues sur 4) ; à 30°, elle est
+    déjà entre les doigts et reste tenue.
+    """
+    return "small" if obj.type == "ball" else obj.size or "small"
 
 
 def _grasp_z(obj: SceneObject) -> float:

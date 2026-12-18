@@ -146,6 +146,8 @@ class SandboxClient:
                     or exc.status_code == 500 and method == "GET"
                 )
                 if not retry:
+                    if attempt and (_cut(exc) or exc.status_code == 500):  # revenue, puis retombée
+                        self.reconnect_timeout = 0.0
                     raise
                 self._reconnect(exc, still=move)
         raise AssertionError("inatteignable")
@@ -163,6 +165,9 @@ class SandboxClient:
         while True:
             self._before_retry()
             if time.monotonic() >= deadline:
+                # Panne durable : ne pas attendre de nouveau à chaque ordre suivant
+                # (constaté le 18 décembre, mission bloquée plus de 13 minutes).
+                self.reconnect_timeout = 0.0
                 raise cause
             time.sleep(self.poll_interval)
             try:

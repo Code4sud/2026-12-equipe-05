@@ -133,6 +133,9 @@ GRASP_MODE = os.environ.get("GRASP_MODE", "joints")
 if GRASP_MODE not in ("pose", "joints"):
     raise ValueError("GRASP_MODE doit valoir pose ou joints")
 
+# Dessus de la table (mètres, base_link).
+TABLE_Z = float(os.environ.get("TABLE_Z", "-0.020"))
+
 # Altitude de saisie selon la taille du cube (centre de la pince sur le cube).
 # Table à −20 mm, dessus du petit cube à +5 mm. En mode articulaire,
 # les doigts doivent descendre sous la face supérieure pour serrer le cube.
@@ -181,7 +184,7 @@ TRAY_HALF_SIZE = float(os.environ.get("TRAY_HALF_SIZE", "0.053"))
 # environ 0,005 (petit cube) et 0,015 (grand). Au-delà, il est encore tenu.
 PLACED_TOP_Z_MAX = float(os.environ.get("PLACED_TOP_Z_MAX", "0.025"))
 
-# Dessus d'une balle à partir duquel elle se saisit comme un grand cube (mètres).
+# Dessus d'une balle à partir duquel elle prend la place d'un grand cube (mètres).
 # Mesuré : 0,005 pour une petite balle (25 mm), 0,016 pour une grosse (36 mm).
 BALL_LARGE_TOP_Z = float(os.environ.get("BALL_LARGE_TOP_Z", "0.010"))
 

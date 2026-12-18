@@ -27,6 +27,7 @@ from agent.planner import (
     to_controller_steps,
     validate_plan,
 )
+from config import settings
 from config.settings import (
     GRASP_Z_LARGE,
     GRASP_Z_SMALL,
@@ -602,3 +603,30 @@ def test_drop_leaves_room_for_the_gripper_to_open():
     x, y = _drop_point(tray, [(0.206, -0.155)], 0.04)
     assert math.dist((x, y), (0.206, -0.155)) >= 0.05
     assert (x, y) == pytest.approx((0.261, -0.158))
+
+
+def test_a_small_shift_is_preferred_to_the_edge_of_the_tray():
+    # S9 seed 918, 18 décembre : 4 cm de décalage, la grosse balle a fini sur le bord.
+    from agent.models import Platform
+    from agent.planner import _drop_point
+
+    tray = Platform.model_validate(
+        {"id": "platform_red_1", "color": "red", "position": {"x": 0.3623, "y": -0.0929}})
+    x, y = _drop_point(tray, [(0.3307, -0.0667)], 0.04)
+    assert math.dist((x, y), (0.3307, -0.0667)) >= 0.05  # la pince s'ouvre sans toucher le cube
+    assert math.dist((x, y), (0.3623, -0.0929)) <= 0.0125
+
+
+def test_a_large_ball_is_gripped_below_its_middle():
+    # S9 seed 918, 18 décembre : doigts refermés sur l'équateur, balle chassée à 20 cm.
+    from agent.planner import _pick_action
+
+    ball = Scene.model_validate({"objects": [{
+        "id": "ball_red_1", "type": "ball", "color": "red",
+        "position": {"x": 0.1927, "y": -0.2005, "z": 0.016},
+    }], "platforms": []}).objects[0]
+    grasp = next(w.position for w in _pick_action(ball).waypoints if w.label == "saisie")
+    middle = (0.016 + settings.TABLE_Z) / 2
+    assert settings.TABLE_Z + 0.005 <= grasp.z <= middle - 0.005
+    if settings.GRASP_MODE == "joints":  # pointe avancée : l'axe de la pince passe par le centre
+        assert 0.001 < math.hypot(grasp.x, grasp.y) - math.hypot(0.1927, -0.2005) < 0.008

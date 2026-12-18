@@ -117,7 +117,12 @@ class _ClientMission(SandboxClient):
     def __init__(self, verifier_arret: Callable[[], None]):
         super().__init__()
         self._verifier_arret = verifier_arret
+        self.rearmer()
+
+    def rearmer(self) -> None:
+        """Nouvelle mission : une panne précédente ne compte plus."""
         self.reconnect_timeout = RECONNECT_TIMEOUT
+        self._sim_time = None
 
     def _before_retry(self) -> None:
         self._verifier_arret()
@@ -593,6 +598,8 @@ class _Interface:
     def _executer_mission(self, agent: _AgentInterface, phrase: str) -> None:
         trace = agent.trace
         erreur = None
+        if isinstance(self.robot.api, _ClientMission):
+            self.robot.api.rearmer()
         if trace is not None:
             self._photographier(trace, "avant")
         try:

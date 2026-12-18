@@ -28,7 +28,6 @@ from agent.perception import StaticSceneObserver
 from agent.planner import build_plan, plan_move, to_controller_steps
 from config.settings import APPROACH_Z, GRASP_STEP_M, GRIPPER_GRASP, GRIPPER_OPEN, MAX_ATTEMPTS, PLACE_Z, SAFE_POSE
 from robot.robot_api import MotionFailedError
-from robot.robot_controller import execute_pick
 from verification import (
     Check,
     GraspChecker,
@@ -775,15 +774,13 @@ def test_un_depot_refuse_est_repris_sans_ranger_le_bras():
     assert "move_joints" not in [name for name, _ in api.calls[:release]]
 
 
-@pytest.mark.parametrize("top, size, opening", [(0.005, "small", 30.0), (0.016, "large", 45.0)])
-def test_une_grosse_balle_est_saisie_pince_grande_ouverte(top, size, opening):
+@pytest.mark.parametrize("top", [0.005, 0.016])
+def test_une_balle_est_saisie_pince_etroite(top):
+    # Ouverte à 45°, la pince fait rouler la grosse balle avant de la coincer.
     before = Scene.model_validate({
         "objects": [{"id": "ball_red_1", "type": "ball", "color": "red",
                      "position": {"x": 0.1927, "y": -0.2005, "z": top}}],
         "platforms": [{"id": "platform_red_1", "color": "red", "position": {"x": 0.3623, "y": -0.0929}}],
     })
     plan = Plan(actions=[plan_move(before.objects[0], before.platforms[0], before)])
-    assert to_controller_steps(plan, before)[0]["size"] == size
-    api = FakeApi()
-    execute_pick(api, 0.19, -0.2, size=size)
-    assert api.gripper_values[0] == opening
+    assert to_controller_steps(plan, before)[0]["size"] == "small"
