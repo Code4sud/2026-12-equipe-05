@@ -37,6 +37,7 @@ from agent.models import (
 from config import settings
 from config.settings import (
     APPROACH_Z,
+    DROP_CLEARANCE,
     DROP_SPACING,
     DROP_SPACING_LARGE,
     GRASP_Z_LARGE,
@@ -413,12 +414,23 @@ def _plan_from_moves(moves: list[_Move], scene: Scene, skip_placed: bool) -> Pla
 
 
 def _drop_point(tray: Platform, occupied: list[tuple[float, float]], spacing: float) -> tuple[float, float]:
-    """Premier emplacement libre du plateau, en partant du centre."""
+    """Premier emplacement où la pince a la place de s'ouvrir, en partant du centre.
+
+    Trop près d'un voisin, elle le pousse en lâchant, ou pousse le cube hors du
+    plateau (constaté le 18 décembre, S9 seed 1). À défaut, l'emplacement libre
+    le plus dégagé.
+    """
     tx, ty = _xy(tray)
+    free = []
     for dx, dy in _DROP_SLOTS:
-        x, y = tx + dx * spacing, ty + dy * spacing
-        if all(math.hypot(x - ox, y - oy) >= spacing * 0.9 for ox, oy in occupied):
-            return x, y
+        slot = tx + dx * spacing, ty + dy * spacing
+        gap = min((math.dist(slot, other) for other in occupied), default=math.inf)
+        if gap >= spacing + DROP_CLEARANCE:
+            return slot
+        if gap >= spacing * 0.9:
+            free.append((gap, slot))
+    if free:
+        return max(free, key=lambda item: item[0])[1]
     raise PlanningError(f"{tray.id} est plein : plus d'emplacement libre")
 
 

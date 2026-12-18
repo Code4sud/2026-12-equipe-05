@@ -591,3 +591,14 @@ def test_emplacement_de_depot_decale_hors_de_portee():
 
     with pytest.raises(ReachError, match="dépôt hors de portée"):
         build_plan(goal, scene)
+
+
+def test_drop_leaves_room_for_the_gripper_to_open():
+    # S9 seed 1, positions lues le 18 décembre : grand cube rouge déjà sur le plateau rouge.
+    from agent.models import Platform, Position
+    from agent.planner import _drop_point
+
+    tray = Platform(id="platform_red_1", color="red", position=Position(x=0.221, y=-0.158, z=0.0))
+    x, y = _drop_point(tray, [(0.206, -0.155)], 0.04)
+    assert math.dist((x, y), (0.206, -0.155)) >= 0.05
+    assert (x, y) == pytest.approx((0.261, -0.158))

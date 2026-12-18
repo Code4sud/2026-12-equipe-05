@@ -183,6 +183,8 @@ PLACED_TOP_Z_MAX = float(os.environ.get("PLACED_TOP_Z_MAX", "0.025"))
 DROP_SPACING = float(os.environ.get("DROP_SPACING", "0.03"))
 # Même écart quand un grand cube (3,5 cm) est en jeu : à 3 cm, ils se chevauchent.
 DROP_SPACING_LARGE = float(os.environ.get("DROP_SPACING_LARGE", "0.04"))
+# Marge en plus de cet écart pour que la pince s'ouvre sans toucher le voisin.
+DROP_CLEARANCE = float(os.environ.get("DROP_CLEARANCE", "0.01"))
 
 # Distance entre le point piloté par /move/pose/manipulator et le bout des
 # mâchoires, dans la direction du bras (mètres). Mesurée par la calibration,
