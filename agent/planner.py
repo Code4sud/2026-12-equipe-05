@@ -405,12 +405,12 @@ def _plan_from_moves(moves: list[_Move], scene: Scene, skip_placed: bool) -> Pla
     # Dès qu'un grand cube est sur le plateau, les dépôts y sont plus espacés.
     with_large = {
         tray.id for tray in scene.platforms
-        if any(_grasp_size(obj) == "large" and obj.id not in moving and _is_on(obj, tray) for obj in scene.objects)
+        if any(_is_large(obj) and obj.id not in moving and _is_on(obj, tray) for obj in scene.objects)
     }
 
     actions = []
     for move in todo:
-        large = _grasp_size(move.obj) == "large" or move.tray.id in with_large
+        large = _is_large(move.obj) or move.tray.id in with_large
         drop = _drop_point(move.tray, occupied[move.tray.id], DROP_SPACING_LARGE if large else DROP_SPACING)
         occupied[move.tray.id].append(drop)
         if large:
@@ -528,21 +528,25 @@ def _driven_point(x: float, y: float) -> tuple[float, float]:
     return x * scale, y * scale
 
 
-def _grasp_size(obj: SceneObject) -> str:
-    """Ouverture de pince à utiliser. La vision ne donne pas de taille aux balles : leur hauteur tranche.
-
-    Constaté le 18 décembre, S9 seed 918 : grosse balle saisie avec l'ouverture
-    des petits objets, pince bloquée après 5° et prise jugée ratée, balle en main.
-    """
+def _is_large(obj: SceneObject) -> bool:
+    """Encombrement sur un plateau. La vision ne donne pas de taille aux balles : leur hauteur tranche."""
     if obj.type == "ball" and obj.position is not None and obj.position.z is not None:
-        return "large" if settings.BALL_LARGE_TOP_Z <= obj.position.z <= settings.PLACED_TOP_Z_MAX else "small"
-    return obj.size or "small"
+        return settings.BALL_LARGE_TOP_Z <= obj.position.z <= settings.PLACED_TOP_Z_MAX
+    return obj.size == "large"
+
+
+def _grasp_size(obj: SceneObject) -> str:
+    """Réglage de pince. Toute balle se prend avec l'ouverture étroite.
+
+    Constaté le 18 décembre, S9 seed 918 : à 45°, le doigt mobile fait rouler la
+    grosse balle avant de la coincer (2 prises perdues sur 4) ; à 30°, elle est
+    déjà entre les doigts et reste tenue.
+    """
+    return "small" if obj.type == "ball" else obj.size or "small"
 
 
 def _grasp_z(obj: SceneObject) -> float:
-    # Balle : doigts sous la mi-hauteur. À GRASP_Z_LARGE, leur bout touche l'équateur
-    # et la chasse (constaté le 18 décembre, S9 seed 918 : partie à 20 cm).
-    return GRASP_Z_LARGE if _grasp_size(obj) == "large" and obj.type != "ball" else GRASP_Z_SMALL
+    return GRASP_Z_LARGE if _grasp_size(obj) == "large" else GRASP_Z_SMALL
 
 
 def _require_position(item: SceneObject | Platform) -> SceneObject | Platform:
