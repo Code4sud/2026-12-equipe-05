@@ -362,8 +362,9 @@ class Agent:
     def _clear_view(self) -> None:
         """Sort le bras de l'image. Un échec est journalisé, puis retenté avant la photo suivante.
 
-        Appelé après un mouvement, jamais avant la première photo : une consigne
-        ambiguë ne doit provoquer aucun mouvement.
+        Appelé après un mouvement, ou quand la consigne est claire mais la vue
+        gênée. Jamais avant la première photo : une consigne ambiguë ne doit
+        provoquer aucun mouvement.
         """
         try:
             clear_view(self._api, observer=self._suivre_etape)
@@ -633,6 +634,22 @@ class Agent:
             self.call_tool("ask_clarification", {"question": instruction.clarification_needed})
             assert self.result is not None
             return self.result
+
+        # Au repos, le bras peut cacher un cube ou un plateau. Consigne claire : il
+        # se pousse, puis l'ambiguïté est rejugée sur la photo dégagée.
+        scene = self._require_scene()
+        if any(item.partial for item in [*scene.objects, *scene.platforms]):
+            self._arm_in_view = True
+            try:
+                self.call_tool("observe_scene")
+            except ObservationError as exc:
+                return self._failure(str(exc))
+            instruction = self.instruction = detect_ambiguity(instruction, self._require_scene())
+            if instruction.clarification_needed:
+                self.memory.remember(instruction)
+                self.call_tool("ask_clarification", {"question": instruction.clarification_needed})
+                assert self.result is not None
+                return self.result
 
         if instruction.action == "sort_objects":
             return self._run_sort(instruction)

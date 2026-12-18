@@ -586,3 +586,41 @@ def test_replan_interrompt_la_mission_si_le_cube_est_desormais_hors_de_portee():
     assert "cube hors de portée" in result.last_error
     assert verifier.calls == 1
     assert sum(entry.name == "move_robot" for entry in agent.journal) == 1
+
+
+def _a_moitie_cachee(scene: Scene, *, plateau: bool = True) -> Scene:
+    copie = scene.model_copy(deep=True)
+    (copie.platforms if plateau else copie.objects)[0].partial = True
+    return copie
+
+
+class VueGenee(FlakyObserver):
+    """Le bras cache un élément jusqu'à son premier mouvement."""
+
+    def observe(self) -> Scene:
+        scene = super().observe()
+        return scene if self.api.motions else _a_moitie_cachee(scene)
+
+
+def test_le_bras_se_pousse_quand_il_cache_le_plateau():
+    # S1 seed 1 depuis la page, 18 décembre : plateau à moitié sous le bras au
+    # repos, trois photos identiques, puis échec sans un seul mouvement.
+    api = FakeApi()
+    observer = VueGenee(api)
+    agent = Agent(api=api, observer=observer, verifier=AlwaysSuccessVerifier())
+
+    result = process_instruction("Dépose le cube bleu sur le plateau bleu", agent)
+
+    assert result.status == "success"
+    assert result.attempts == 1
+    assert observer.last_motion[:2] == [None, "move_joints"]
+
+
+def test_une_vue_genee_ne_fait_pas_bouger_avant_une_question():
+    api = FakeApi()
+    agent = make_agent(scene=_a_moitie_cachee(AMBIGUOUS), api=api)
+
+    result = process_instruction("Dépose le cube rouge sur le plateau bleu", agent)
+
+    assert result.status == "clarification_needed"
+    assert api.motions == []
